@@ -7,6 +7,7 @@ import { getMedia, setClipSpeed, updateClip, ASPECT_PRESETS, clipEnd, trimClip }
 import { FILTER_PRESETS, applyPreset } from '../core/effects';
 import { Color, Section, Slider, TextArea } from './Controls';
 import { formatTime } from '../util';
+import { AudioFxSection, BgRemovalSection, TransitionSection } from './FxPanels';
 
 const FALLBACK_FONTS = ['Malgun Gothic', 'Gulim', 'Dotum', 'Batang', 'Gungsuh', 'Segoe UI', 'Arial', 'Arial Black', 'Impact', 'Georgia', 'Times New Roman', 'Verdana', 'Tahoma', 'Courier New', 'Comic Sans MS', 'Noto Sans KR', 'Nanum Gothic', 'NanumSquare', 'Pretendard'];
 
@@ -153,11 +154,14 @@ function MediaClipPanel({ c }: { c: Clip }) {
         </div>
       </div>
       {visual && <TransformPanel c={c} />}
+      {visual && <TransitionSection c={c} />}
+      {visual && <BgRemovalSection c={c} />}
       {m?.hasAudio && (
         <Section title="오디오">
           <Slider label="볼륨" value={c.volume} min={0} max={2} onChange={(v, l) => patchClip(c.id, { volume: v }, l)} reset={1} format={(v) => Math.round(v * 100) + '%'} />
         </Section>
       )}
+      {m?.hasAudio && <AudioFxSection c={c} />}
       {m?.kind !== 'image' && (
         <Section title="속도">
           <div className="preset-chips">

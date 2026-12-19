@@ -16,9 +16,19 @@ function paths() {
   return { ffmpeg: FFMPEG, ffprobe: FFPROBE };
 }
 
-function run(bin, args, { onStderr, onStdout, signal } = {}) {
+// RNNoise 모델 폴더 (arnndn=m=sh.rnnn 을 쓰는 FFmpeg 는 이 폴더를 작업 폴더로 실행한다)
+function rnnoiseDir() {
+  const cands = [
+    process.env.JCUT_RNNOISE_DIR,
+    process.resourcesPath && path.join(process.resourcesPath, 'rnnoise'),
+    path.join(__dirname, '..', 'resources', 'rnnoise'),
+  ].filter(Boolean);
+  return cands.find((d) => fs.existsSync(path.join(d, 'sh.rnnn'))) || cands[cands.length - 1];
+}
+
+function run(bin, args, { onStderr, onStdout, signal, cwd } = {}) {
   return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { windowsHide: true });
+    const p = spawn(bin, args, { windowsHide: true, ...(cwd ? { cwd } : {}) });
     const out = [];
     let err = '';
     p.stdout.on('data', (d) => (onStdout ? onStdout(d) : out.push(d)));
@@ -189,6 +199,7 @@ async function runExport(plan, tmpDir, onProgress, signal) {
   let last = 0;
   await run(FFMPEG, ['-y', '-hide_banner', '-nostats', '-progress', 'pipe:1', ...args], {
     signal,
+    cwd: plan.rnnoise ? rnnoiseDir() : undefined,
     onStdout: (d) => {
       const s = d.toString();
       const re = /out_time_(?:ms|us)=(\d+)/g;
@@ -231,4 +242,141 @@ async function detectEncoders() {
   }
 }
 
-module.exports = { paths, run, probe, thumbnail, filmstrip, audioLevels, makeProxy, runExport, detectEncoders };
+// 프리뷰용 오디오 효과(잡음 제거 등) 적용본. 원본 전체를 같은 시간축으로 처리해 캐시한다.
+async function processAudio(file, filters, cacheDir, duration, onProgress) {
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const st = fs.statSync(file);
+  const hash = crypto.createHash('md5').update(file + st.size + st.mtimeMs + '|' + filters).digest('hex').slice(0, 16);
+  const out = path.join(cacheDir, hash + '.m4a');
+  if (fs.existsSync(out)) return out;
+  const tmp = out + '.part.m4a';
+  const af = ['aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo', filters].filter(Boolean).join(',');
+  await run(FFMPEG, ['-y', '-v', 'error', '-progress', 'pipe:1', '-i', file, '-vn', '-af', af, '-c:a', 'aac', '-b:a', '192k', tmp], {
+    cwd: rnnoiseDir(),
+    onStdout: (d) => {
+      const m = /out_time_ms=(\d+)/.exec(d.toString());
+      if (m && duration && onProgress) onProgress(Math.min(1, Number(m[1]) / 1e6 / duration));
+    },
+  });
+  fs.renameSync(tmp, out);
+  return out;
+}
+
+// ───────── AI 배경 제거: 프레임 디코드 → (렌더러의 AI 모델) → 매트 영상 인코드 ─────────
+const mattes = new Map();
+let matteSeq = 0;
+
+function matteSize(info) {
+  const long = 512;
+  const w0 = info.width || 640;
+  const h0 = info.height || 360;
+  const k = Math.min(1, long / Math.max(w0, h0));
+  return { width: Math.max(2, Math.round((w0 * k) / 2) * 2), height: Math.max(2, Math.round((h0 * k) / 2) * 2) };
+}
+
+function matteStart(file, info, cacheDir) {
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const st = fs.statSync(file);
+  const hash = crypto.createHash('md5').update(file + st.size + st.mtimeMs + '|matte1').digest('hex').slice(0, 16);
+  const out = path.join(cacheDir, hash + '.mp4');
+  const { width, height } = matteSize(info);
+  const image = info.kind === 'image';
+  const fps = image ? 1 : Math.max(1, Math.min(30, Math.round(info.fps || 30)));
+  const frames = image ? 1 : Math.max(1, Math.ceil((info.duration || 0) * fps));
+  if (fs.existsSync(out)) return { id: 0, cached: out, width, height, fps, frames };
+  const id = ++matteSeq;
+  const frameBytes = width * height * 3;
+  const dec = spawn(
+    FFMPEG,
+    ['-v', 'error', '-i', file, '-an', '-vf', `${image ? '' : `fps=${fps},`}scale=${width}:${height}:flags=bicubic,format=rgb24`, ...(image ? ['-frames:v', '1'] : []), '-f', 'rawvideo', 'pipe:1'],
+    { windowsHide: true },
+  );
+  const tmp = out + '.part.mp4';
+  const enc = spawn(
+    FFMPEG,
+    ['-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', `${width}x${height}`, '-r', String(fps), '-i', 'pipe:0',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-g', String(fps), '-pix_fmt', 'yuv420p', '-movflags', '+faststart', tmp],
+    { windowsHide: true },
+  );
+  const s = { id, out, tmp, width, height, fps, frames, frameBytes, dec, enc, queue: [], pending: Buffer.alloc(0), ended: false, waiters: [], encErr: '', encDone: null };
+  dec.stdout.on('data', (d) => {
+    s.pending = s.pending.length ? Buffer.concat([s.pending, d]) : d;
+    while (s.pending.length >= frameBytes) {
+      s.queue.push(s.pending.subarray(0, frameBytes));
+      s.pending = s.pending.subarray(frameBytes);
+    }
+    if (s.queue.length > 6) dec.stdout.pause();
+    flushWaiters(s);
+  });
+  dec.on('close', () => {
+    s.ended = true;
+    flushWaiters(s);
+  });
+  dec.on('error', () => {
+    s.ended = true;
+    flushWaiters(s);
+  });
+  enc.stderr.on('data', (d) => (s.encErr += d.toString()).length > 20000 && (s.encErr = s.encErr.slice(-10000)));
+  enc.stdin.on('error', () => {});
+  s.encDone = new Promise((resolve) => enc.on('close', (code) => resolve(code)));
+  mattes.set(id, s);
+  return { id, width, height, fps, frames };
+}
+
+function flushWaiters(s) {
+  while (s.waiters.length && (s.queue.length || s.ended)) {
+    const w = s.waiters.shift();
+    w(s.queue.length ? s.queue.shift() : null);
+  }
+  if (s.queue.length <= 2 && s.dec.stdout.isPaused()) s.dec.stdout.resume();
+}
+
+function matteNext(id) {
+  const s = mattes.get(id);
+  if (!s) throw new Error('배경 제거 작업이 없습니다');
+  return new Promise((resolve) => {
+    s.waiters.push(resolve);
+    flushWaiters(s);
+  });
+}
+
+function matteWrite(id, data) {
+  const s = mattes.get(id);
+  if (!s) throw new Error('배경 제거 작업이 없습니다');
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  if (buf.length !== s.width * s.height) throw new Error('마스크 크기가 맞지 않습니다');
+  return new Promise((resolve) => {
+    if (s.enc.stdin.write(buf)) resolve(true);
+    else s.enc.stdin.once('drain', () => resolve(true));
+  });
+}
+
+async function matteFinish(id) {
+  const s = mattes.get(id);
+  if (!s) throw new Error('배경 제거 작업이 없습니다');
+  s.enc.stdin.end();
+  const code = await s.encDone;
+  mattes.delete(id);
+  try {
+    s.dec.kill('SIGKILL');
+  } catch {}
+  if (code !== 0) throw new Error('매트 인코딩 실패\n' + s.encErr.slice(-2000));
+  fs.renameSync(s.tmp, s.out);
+  return s.out;
+}
+
+function matteCancel(id) {
+  const s = mattes.get(id);
+  if (!s) return;
+  mattes.delete(id);
+  try {
+    s.dec.kill('SIGKILL');
+    s.enc.kill('SIGKILL');
+  } catch {}
+  setTimeout(() => fs.rm(s.tmp, { force: true }, () => {}), 500);
+}
+
+module.exports = {
+  paths, run, probe, thumbnail, filmstrip, audioLevels, makeProxy, runExport, detectEncoders, rnnoiseDir, processAudio,
+  matteStart, matteNext, matteWrite, matteFinish, matteCancel,
+};

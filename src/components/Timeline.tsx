@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { transitionName } from '../core/transitions';
 import { st, useStore } from '../store/store';
 import { Clip, Project, Track } from '../core/types';
 import { clipEnd, getMedia, moveClip, projectDuration, snapPoints, snapTime, trimClip, addMediaClip, addTrack, removeTrack } from '../core/timeline';
@@ -143,6 +144,19 @@ function ClipView({ c, p, pps, selected, onDown }: { c: Clip; p: Project; pps: n
           {c.fadeIn > 0 && <polygon points={`0,0 ${c.fadeIn * pps},0 0,${h}`} />}
           {c.fadeOut > 0 && <polygon points={`${width},0 ${width - c.fadeOut * pps},0 ${width},${h}`} />}
         </svg>
+      )}
+      {c.transition && (
+        <div
+          className="trn"
+          style={{ width: Math.max(10, Math.min(c.transition.duration, c.duration) * pps) }}
+          title={`장면 전환: ${transitionName(c.transition.type)} (${c.transition.duration.toFixed(2)}s)`}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            st().set({ selectedId: c.id, leftTab: 'transition', playing: false, time: Math.max(0, c.start - 0.3) });
+          }}
+        >
+          <Icon name="transition" size={12} />
+        </div>
       )}
       {c.keyframes
         ?.filter((k) => k.t >= -1e-6 && k.t <= c.duration + 1e-6)

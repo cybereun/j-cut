@@ -15,6 +15,9 @@
 | 무음 구간 편집 | auto-editor(Public Domain), unsilence(MIT), av_slice(MIT) | **auto-editor의 "오디오 음량 기반" 알고리즘**을 TypeScript로 재구현 (임계값 dB, 최소 무음 길이, 앞뒤 여유(margin)) |
 | 자동 자막 | OpenAI Whisper, whisper.cpp(MIT), transformers.js(Apache-2.0) | **transformers.js + Whisper ONNX 모델** — 별도 설치 없이 앱 안에서 오프라인 실행(최초 1회 모델 다운로드), WebGPU 가속 + WASM 대체 |
 | 상태 관리 | Redux, Zustand | **Zustand** + 자체 Undo/Redo 히스토리 |
+| 장면 전환 | FFmpeg `xfade`(LGPL), OpenShot/Kdenlive 전환 | **FFmpeg xfade** 로 내보내고, 프리뷰는 `vf_xfade.c` 의 수식(디졸브·검정/흰색 페이드·와이프·슬라이드·원형·시계 방향)을 캔버스로 그대로 재현 |
+| 목소리 잡음 제거 | RNNoise(BSD), rnnoise-models(GregorR, 저작권 없음), FFmpeg `afftdn`/`arnndn` | **FFmpeg afftdn**(약·보통·강) + **arnndn + RNNoise 말소리 모델**(AI) — 별도 설치 없이 오프라인 |
+| AI 배경 제거 | MODNet(Apache-2.0), RMBG(비상업), BiRefNet, MediaPipe Selfie | **MODNet(`Xenova/modnet`) + transformers.js** — 상업 이용 가능한 라이선스, 인물 매팅에 특화. 결과를 흑백 매트 영상으로 저장해 프리뷰(`luminanceToAlpha`)와 내보내기(`alphamerge`)에 공용 |
 
 참고 링크: QCut(github.com/quriosity-agent/qcut), OpenCut, Shotcut(shotcut.org), auto-editor(github.com/WyattBlue/auto-editor), unsilence(github.com/lagmoellertim/unsilence), transformers.js(huggingface.co/docs/transformers.js)
 
@@ -42,6 +45,9 @@
 │  components/ : 미디어, 프리뷰(캔버스 합성), 타임라인, 인스펙터,   │
 │                무음 편집, 자막, 내보내기                       │
 │  workers/whisper.worker.ts : AI 자막 (transformers.js)        │
+│  workers/matte.worker.ts   : AI 배경 제거 (MODNet)            │
+│  core/transitions.ts : 장면 전환 목록·규칙·프리뷰 합성(xfade 수식) │
+│  core/audioFx.ts     : 잡음 제거·보이스 필터                    │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -102,10 +108,26 @@
 - [x] 분할·트림·속도 변경·무음 컷 후에도 애니메이션 위치 유지
 - [x] 내보내기: 영상/이미지는 FFmpeg `perspective`(프레임별 꼭짓점 수식) + `geq`(불투명도), 텍스트는 프레임 단위 PNG 로 렌더 — 프리뷰와 같은 보간식
 
+### Phase 7 — 장면 전환 · 목소리 잡음 제거 · AI 배경 제거
+- [x] 장면 전환 14종 (디졸브, 검정 페이드, 화이트 플래시, 와이프 4방향, 밀기 4방향, 원형 열기/닫기, 시계 방향)
+  - 왼쪽 ‘전환’ 탭: 애니메이션 미리보기 썸네일(마우스 올리면 재생), 길이 설정, 클릭=적용 / 우클릭=모든 컷에 적용
+  - 인스펙터 ‘장면 전환’ 섹션(효과·길이·삭제), 타임라인 클립 앞부분에 전환 구간 표시(클릭 시 전환 탭으로)
+  - 들어오는 클립에 저장 → 전체 길이 불변. 앞 클립은 끝점 너머 원본으로 이어 재생, 원본이 없으면 마지막 프레임 유지
+  - 분할하면 오른쪽 조각은 전환 없음, 무음 컷은 첫 조각만 전환 유지
+  - 내보내기: 앞 클립 꼬리를 별도 입력으로 만들어 `xfade`, 프리뷰: 같은 수식으로 레이어 합성 (픽셀 비교 테스트)
+- [x] 목소리 잡음 제거 (클립별): 끄기 / 약하게 / 보통 / 강하게(`afftdn`) / AI(`arnndn` + RNNoise 말소리 모델 내장)
+  - ‘목소리 선명하게’: 저역 험 컷 + 컴프레서 + 리미터
+  - 미리듣기: 원본 전체를 같은 시간축으로 처리한 캐시(userData/audiofx)를 별도 오디오로 재생 — 내보내기와 같은 필터
+- [x] AI 배경 제거 (클립별): MODNet 인물 매팅
+  - 메인 프로세스가 프레임을 디코드(최대 512px, 30fps) → 워커가 마스크 추론(WebGPU, 안 되면 WASM) → 매트 영상(H.264) 인코드
+  - 매트는 미디어에 저장(userData/mattes, 파일 해시 캐시) → 같은 영상의 다른 클립은 재계산 없음
+  - 프리뷰: 매트 `<video>` 를 SVG `luminanceToAlpha` 로 알파 마스크, 내보내기: `alphamerge` (키프레임·전환과 함께 동작)
+- [x] (함께 수정) 영상 클립의 페이드 인/아웃이 내보내기에도 알파 페이드로 반영되도록 수정 (이전에는 프리뷰에만 적용)
+
 ### 향후 개선 (Backlog)
 - [ ] 색보정·볼륨 키프레임
-- [ ] 클립 간 크로스 디졸브 전용 전환 UI (현재는 페이드 인/아웃 + 트랙 겹침으로 구현)
-- [ ] 배경 제거(AI), 음성 노이즈 제거(RNNoise `arnndn`)
+- [ ] 전환 구간 오디오 크로스페이드 옵션 (현재 소리는 바로 이어짐)
+- [ ] 배경 제거 매트 다듬기(경계 부드럽게/확장), 사람 외 피사체용 모델(BiRefNet) 선택
 - [ ] 스티커/템플릿 라이브러리
 - [ ] 다국어 UI
 
@@ -122,6 +144,7 @@
 | 2026-12-19 | Electron E2E(가져오기→트림→실행취소→무음 컷→텍스트→분할→재생→내보내기) 통과, 패키징 앱에서 FFmpeg 경로 검증 |
 | 2026-12-19 | Windows NSIS 빌드 / CI 워크플로, README |
 | 2026-12-19 | 키프레임 애니메이션 (변형 5속성, 보간 5종, 프리뷰·내보내기 일치 검증, E2E 추가) |
+| 2026-12-19 | 장면 전환 14종(xfade 수식을 프리뷰에 재현), 목소리 잡음 제거(afftdn·RNNoise), AI 배경 제거(MODNet 매트 파이프라인), 영상 페이드 내보내기 수정 |
 
 (이후 진행 내역은 이 표에 계속 추가)
 
@@ -131,6 +154,11 @@
 | 단위 테스트 (타임라인·무음·SRT·효과·자막 분할·키프레임) | ✅ `npm test` |
 | 키프레임 내보내기 (실제 렌더 픽셀 검사: 이동·크기·45° 회전·불투명도) | ✅ `tests/render.test.ts` |
 | FFmpeg 실제 렌더 (무음 컷 후 출력에 무음 없음, 텍스트 레이어 시간 정확, 길이 오차 < 0.15s) | ✅ `tests/render.test.ts` |
+| 장면 전환 내보내기 = 프리뷰 수식 (6종 프레임 픽셀 비교, 앞 클립 마지막 프레임 유지) | ✅ `tests/render.test.ts` |
+| 잡음 제거 (보통·AI 모두 잡음 10dB 이상 감소, 보통은 신호 크기 유지) | ✅ `tests/render.test.ts` |
+| 배경 제거 파이프라인 (디코드→마스크→매트 인코드→alphamerge 렌더 픽셀) | ✅ `tests/render.test.ts` (마스크는 테스트용) |
+| 프리뷰 전환·배경 제거 합성 픽셀, 잡음 제거 미리듣기 처리본 생성 (앱 E2E) | ✅ `npm run e2e` |
+| AI 배경 제거 모델(MODNet) 실제 추론 | ⏳ 개발 환경은 모델 서버 차단 — E2E 가 네트워크 가능 시(CI) 사진 1장으로 자동 실행 |
 | Electron 앱 E2E (Linux + Xvfb) | ✅ `npm run e2e` |
 | 패키징된 앱에서 ffmpeg/ffprobe 실행 (asar.unpacked) | ✅ Linux 패키지로 확인 |
 | Windows 에서 단위·FFmpeg 렌더 테스트 | ✅ GitHub Actions windows-latest |

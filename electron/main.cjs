@@ -183,6 +183,14 @@ handle('media:proxy', (id, p, info) =>
   ff.makeProxy(p, path.join(userDir(), 'proxies'), (v) => win && win.webContents.send('media:proxy-progress', id, v), info),
 );
 handle('ffmpeg:encoders', () => ff.detectEncoders());
+handle('media:processAudio', (key, p, filters, duration) =>
+  ff.processAudio(p, filters, path.join(userDir(), 'audiofx'), duration, (v) => win && win.webContents.send('media:audiofx-progress', key, v)),
+);
+handle('matte:start', (p, info) => ff.matteStart(p, info, path.join(userDir(), 'mattes')));
+handle('matte:next', (id) => ff.matteNext(id));
+handle('matte:write', (id, data) => ff.matteWrite(id, data));
+handle('matte:finish', (id) => ff.matteFinish(id));
+handle('matte:cancel', (id) => ff.matteCancel(id));
 
 handle('export:run', async (plan, retryPlan) => {
   if (currentExport) throw new Error('이미 내보내기가 진행 중입니다');

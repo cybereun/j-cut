@@ -87,6 +87,17 @@
         "!node_modules/ffprobe-static/bin/win32/**"
       ],
       "category": "AudioVideo"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "resources/rnnoise",
+        "to": "rnnoise",
+        "filter": [
+          "*.rnnn",
+          "LICENSE*",
+          "README*"
+        ]
+      }
+    ]
   }
 }

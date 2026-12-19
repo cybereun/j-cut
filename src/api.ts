@@ -14,6 +14,16 @@ export interface ProbeInfo {
   needsProxy: boolean;
 }
 
+export interface MatteJob {
+  /** 0 이면 캐시가 있어 바로 사용 */
+  id: number;
+  cached?: string;
+  width: number;
+  height: number;
+  fps: number;
+  frames: number;
+}
+
 export interface JCutApi {
   info(): Promise<{ version: string; platform: string; tmp: string; userData: string }>;
   closeApp(): Promise<void>;
@@ -36,6 +46,13 @@ export interface JCutApi {
   proxy(id: string, p: string, info: ProbeInfo): Promise<string>;
   onProxyProgress(fn: (id: string, v: number) => void): () => void;
   encoders(): Promise<string[]>;
+  processAudio(key: string, p: string, filters: string, duration: number): Promise<string>;
+  onAudioFxProgress(fn: (key: string, v: number) => void): () => void;
+  matteStart(p: string, info: { kind: string; width: number; height: number; fps: number; duration: number }): Promise<MatteJob>;
+  matteNext(id: number): Promise<Uint8Array | null>;
+  matteWrite(id: number, mask: Uint8Array): Promise<boolean>;
+  matteFinish(id: number): Promise<string>;
+  matteCancel(id: number): Promise<void>;
   runExport(plan: ExportPlan, retryPlan?: ExportPlan): Promise<boolean>;
   cancelExport(): Promise<void>;
   renderPcm(plan: ExportPlan): Promise<Float32Array>;

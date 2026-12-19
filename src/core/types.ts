@@ -15,6 +15,8 @@ export interface MediaItem {
   hasAudio: boolean;
   /** 프리뷰용 프록시 파일 경로 (Chromium이 재생 못 하는 코덱일 때) */
   proxyPath?: string;
+  /** AI 배경 제거로 만든 매트(흑백 마스크) 영상 경로 */
+  mattePath?: string;
 }
 
 export type TrackKind = 'video' | 'audio' | 'text';
@@ -78,6 +80,37 @@ export interface TextStyle {
   maxWidth: number; // 0..1 (캔버스 너비 비율)
 }
 
+export type TransitionType =
+  | 'fade'
+  | 'fadeblack'
+  | 'fadewhite'
+  | 'wipeleft'
+  | 'wiperight'
+  | 'wipeup'
+  | 'wipedown'
+  | 'slideleft'
+  | 'slideright'
+  | 'slideup'
+  | 'slidedown'
+  | 'circleopen'
+  | 'circleclose'
+  | 'radial';
+
+/** 앞 클립 → 이 클립으로 넘어가는 장면 전환 (들어오는 클립에 저장) */
+export interface Transition {
+  type: TransitionType;
+  duration: number; // 초
+}
+
+/** 목소리 잡음 제거 */
+export type DenoiseMode = 'off' | 'light' | 'medium' | 'strong' | 'ai';
+
+export interface AudioFx {
+  denoise: DenoiseMode;
+  /** 목소리 선명하게 (저역 컷 + 컴프레서) */
+  voice: boolean;
+}
+
 export interface Clip {
   id: string;
   trackId: string;
@@ -101,6 +134,12 @@ export interface Clip {
   style?: TextStyle;
   /** 자막으로 생성된 텍스트 */
   subtitle?: boolean;
+  /** 이 클립 시작 지점의 장면 전환 */
+  transition?: Transition;
+  /** 오디오 효과 (잡음 제거 등) */
+  audioFx?: AudioFx;
+  /** AI 배경 제거 (미디어의 매트 사용) */
+  removeBg?: boolean;
 }
 
 export interface Project {

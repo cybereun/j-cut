@@ -87,6 +87,17 @@ fs.mkdirSync(OUT, { recursive: true });
   assert.strictEqual(await win.locator('.clip .kf').count(), 3, '타임라인 키프레임 표시');
   await win.screenshot({ path: path.join(OUT, '02b-keyframes.png') });
 
+  // 5-2. 목소리 잡음 제거: 칩 클릭 → 미리듣기 처리본 생성 (afftdn, RNNoise)
+  for (const mode of ['medium', 'ai']) {
+    await win.click(`[data-denoise="${mode}"]`);
+    const fx = await win.evaluate(() => { const s = window.__jcut.store.getState(); return s.project.clips.find((c) => c.id === s.selectedId).audioFx; });
+    assert.strictEqual(fx.denoise, mode, '잡음 제거 설정: ' + mode);
+    const key = mode;
+    await win.waitForFunction((k) => { const s = window.__jcut.store.getState(); const m = s.project.media[0]; return !!s.runtime[m.id]?.audioFx?.[k]; }, key, { timeout: 30000 });
+  }
+  await win.waitForSelector('text=미리듣기에 적용됨');
+  await win.screenshot({ path: path.join(OUT, '02c-denoise.png') });
+
   // 6. 재생
   await win.evaluate(() => window.__jcut.store.getState().set({ time: 0, playing: true }));
   await win.waitForTimeout(1000);
@@ -99,6 +110,87 @@ fs.mkdirSync(OUT, { recursive: true });
   const ok = await win.evaluate(async (o) => window.__jcut.actions.runExport({ width: 1280, height: 720, fps: 30, quality: 'low', encoder: 'libx264', format: 'mp4', output: o }), out);
   assert.ok(ok && fs.existsSync(out), '내보내기 결과 파일');
   await win.screenshot({ path: path.join(OUT, '03-final.png') });
+
+  // 8. 장면 전환: 빨강(2초) → 파랑 클립, 전환 탭에서 '왼쪽 와이프' 클릭 → 프리뷰 픽셀 확인
+  await win.evaluate(() => window.__jcut.store.getState().commit((pp) => ({ ...pp, clips: [] })));
+  await win.evaluate(async (f) => window.__jcut.actions.importFiles(f, true), [path.join(TMP, 'red.mp4'), path.join(TMP, 'blue.mp4')]);
+  await win.waitForFunction(() => window.__jcut.store.getState().project.clips.length === 2);
+  await win.evaluate(() => {
+    const s = window.__jcut.store.getState();
+    const b = s.project.clips.find((c) => c.start > 1);
+    s.set({ selectedId: b.id, leftTab: 'transition', time: 1 });
+  });
+  await win.waitForSelector('.tr-item[data-tr="wipeleft"]');
+  await win.click('.tr-item[data-tr="wipeleft"]');
+  p = await S();
+  const tb = p.clips.find((c) => c.start > 1);
+  assert.strictEqual(tb.transition && tb.transition.type, 'wipeleft', '전환 적용');
+  assert.strictEqual(await win.locator('.clip .trn').count(), 1, '타임라인 전환 표시');
+  // 길이 1초로 바꾸고 전환 중간(진행률 0.5)으로 이동
+  await win.evaluate(() => { const s = window.__jcut.store.getState(); s.commit((pp) => ({ ...pp, clips: pp.clips.map((c) => (c.transition ? { ...c, transition: { ...c.transition, duration: 1 } } : c)) })); s.set({ time: 2.5, selectedId: null }); });
+  const sample = () => win.evaluate(() => {
+    const c = document.querySelector('.preview-stage canvas');
+    const g = c.getContext('2d');
+    const at = (fx, fy) => Array.from(g.getImageData(Math.floor(c.width * fx), Math.floor(c.height * fy), 1, 1).data);
+    return { l: at(0.25, 0.5), r: at(0.75, 0.5) };
+  });
+  let px;
+  for (let i = 0; i < 40; i++) {
+    await win.waitForTimeout(150);
+    px = await sample();
+    if (px.l[0] > 200 && px.r[2] > 200) break;
+  }
+  assert.ok(px.l[0] > 200 && px.l[2] < 60, '와이프 왼쪽 = 앞 클립(빨강, 마지막 프레임 유지): ' + px.l);
+  assert.ok(px.r[2] > 200 && px.r[0] < 60, '와이프 오른쪽 = 다음 클립(파랑): ' + px.r);
+  await win.screenshot({ path: path.join(OUT, '04-transition.png') });
+  // 디졸브: 가운데는 보라색(반반)
+  await win.evaluate(() => { const s = window.__jcut.store.getState(); s.commit((pp) => ({ ...pp, clips: pp.clips.map((c) => (c.transition ? { ...c, transition: { type: 'fade', duration: 1 } } : c)) })); });
+  await win.waitForTimeout(300);
+  px = await sample();
+  assert.ok(px.l[0] > 90 && px.l[0] < 170 && px.l[2] > 90 && px.l[2] < 170, '디졸브 중간 = 반반: ' + px.l);
+
+  // 9. 배경 제거 파이프라인: 디코드 → (가짜 마스크: 왼쪽 절반) → 매트 인코드 → 프리뷰 합성
+  const red = await win.evaluate(() => window.__jcut.store.getState().project.media.find((m) => m.name === 'red.mp4'));
+  const matte = await win.evaluate(async (m) => {
+    const api = window.jcut;
+    const job = await api.matteStart(m.path, m);
+    if (job.cached) return job.cached;
+    for (;;) {
+      const fr = await api.matteNext(job.id);
+      if (!fr) break;
+      const mask = new Uint8Array(job.width * job.height);
+      for (let y = 0; y < job.height; y++) mask.fill(255, y * job.width, y * job.width + job.width / 2);
+      await api.matteWrite(job.id, mask);
+    }
+    return api.matteFinish(job.id);
+  }, red);
+  assert.ok(fs.existsSync(matte), '매트 영상 생성');
+  await win.evaluate((mp) => {
+    const s = window.__jcut.store.getState();
+    s.commit((pp) => ({ ...pp, background: '#00ff00', media: pp.media.map((m) => (m.name === 'red.mp4' ? { ...m, mattePath: mp } : m)), clips: pp.clips.map((c) => (c.start < 1 ? { ...c, removeBg: true } : c)) }));
+    s.set({ time: 1.0, selectedId: s.project.clips.find((c) => c.start < 1).id, leftTab: 'media' });
+  }, matte);
+  for (let i = 0; i < 40; i++) {
+    await win.waitForTimeout(150);
+    px = await sample();
+    if (px.l[0] > 200 && px.r[1] > 200) break;
+  }
+  assert.ok(px.l[0] > 200 && px.l[1] < 60, '매트 흰 부분 = 원본(빨강): ' + px.l);
+  assert.ok(px.r[1] > 200 && px.r[0] < 60, '매트 검은 부분 = 배경(초록): ' + px.r);
+  await win.waitForSelector('text=배경 제거 켜짐');
+  await win.screenshot({ path: path.join(OUT, '05-bg-removed.png') });
+
+  // 10. (네트워크가 되면) 실제 AI 모델(MODNet)로 사진 배경 제거
+  const online = await win.evaluate(() => fetch('https://huggingface.co/Xenova/modnet/resolve/main/config.json').then((r) => r.ok, () => false));
+  if (online) {
+    await win.evaluate(async (f) => window.__jcut.actions.importFiles([f], true), path.join(TMP, 'logo.png'));
+    await win.waitForFunction(() => window.__jcut.store.getState().project.media.some((m) => m.kind === 'image'));
+    const imgClip = await win.evaluate(() => { const s = window.__jcut.store.getState(); const m = s.project.media.find((x) => x.kind === 'image'); const c = s.project.clips.find((x) => x.mediaId === m.id); s.set({ selectedId: c.id, time: c.start + 0.1 }); return c.id; });
+    await win.click('[data-action="remove-bg"]');
+    await win.waitForFunction((id) => { const s = window.__jcut.store.getState(); const c = s.project.clips.find((x) => x.id === id); const m = s.project.media.find((x) => x.id === c.mediaId); return c.removeBg && m.mattePath; }, imgClip, { timeout: 240000 });
+    console.log('AI 배경 제거(MODNet) 실행 확인 ✔');
+    await win.screenshot({ path: path.join(OUT, '06-ai-matte.png') });
+  } else console.log('AI 모델 서버에 연결할 수 없어 실제 MODNet 실행은 건너뜀');
 
   assert.deepStrictEqual(errors, [], '페이지 오류 없음');
   console.log('E2E 통과 ✔  스크린샷:', OUT);

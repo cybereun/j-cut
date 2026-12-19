@@ -10,9 +10,15 @@ export interface MediaRuntime {
   proxyProgress?: number;
   error?: string;
   loading?: boolean;
+  /** 오디오 효과 처리본: 효과 키 → 파일 경로 */
+  audioFx?: Record<string, string>;
+  /** 오디오 효과 처리 진행률 (0..1, 처리 중일 때만) */
+  audioFxProgress?: number;
+  /** AI 배경 제거 진행률 (0..1, 처리 중일 때만) */
+  matteProgress?: number;
 }
 
-export type LeftTab = 'media' | 'text' | 'subtitle' | 'silence' | 'filter';
+export type LeftTab = 'media' | 'text' | 'subtitle' | 'silence' | 'filter' | 'transition';
 
 export interface SilencePreview {
   clipIds: string[];

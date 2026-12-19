@@ -10,6 +10,8 @@ import { ffmpegFilters } from './effects';
 import { Clip, MediaItem, Project, Track } from './types';
 import { clipEnd, getMedia, projectDuration } from './timeline';
 import { animates, escapeExpr, ffmpegKfExpr, hasKeyframes } from './keyframes';
+import { prevAdjacent, transitionDuration } from './transitions';
+import { audioFxFilters, usesRnnoise } from './audioFx';
 
 export type ExportFormat = 'mp4' | 'mp3' | 'wav' | 'pcm';
 export type Quality = 'high' | 'medium' | 'low';
@@ -43,6 +45,8 @@ export interface ExportPlan {
   args: string[];
   files: ExportFile[];
   duration: number;
+  /** arnndn 사용: FFmpeg 를 RNNoise 모델 폴더에서(cwd) 실행해야 한다 */
+  rnnoise?: boolean;
 }
 
 const r = (v: number, d = 6) => Number(v.toFixed(d));
@@ -96,6 +100,13 @@ function clipHasAudio(p: Project, c: Clip, t: Track): boolean {
   const m = getMedia(p, c.mediaId);
   return !!m && m.hasAudio && m.kind !== 'image';
 }
+/** 사진의 매트는 1프레임 영상 → 반복 입력 */
+function matteImageInput(path: string, dur: number): string[] {
+  return ['-stream_loop', '-1', '-t', String(r(dur + 1, 3)), '-i', path];
+}
+function useMatte(c: Clip, m: MediaItem): boolean {
+  return !!c.removeBg && !!m.mattePath && m.kind !== 'audio';
+}
 function clipHasVideo(p: Project, c: Clip, t: Track): boolean {
   if (c.type !== 'media' || t.hidden || t.kind !== 'video') return false;
   const m = getMedia(p, c.mediaId);
@@ -143,15 +154,30 @@ export function buildExportPlan(p: Project, opt: ExportOptions, textAssets: Text
 
   // ── 인스턴스 할당 (트랙별·미디어별, 원본 시간이 단조 증가하는 동안 재사용)
   const instFor = new Map<string, Instance>(); // clipId → instance
+  const matteFor = new Map<string, Instance>(); // clipId → 매트 영상 instance
+  const seekFor = (srcT: number) => (srcT > 3 ? Math.floor(srcT - 1) : 0);
   for (const t of tracksBottomUp) {
     const clips = p.clips.filter((c) => c.trackId === t.id && c.type === 'media').sort((a, b) => a.start - b.start);
     const own: Instance[] = [];
+    const ownMatte: Instance[] = [];
     for (const c of clips) {
       const m = getMedia(p, c.mediaId);
       if (!m) continue;
       const wantV = !audioOnly && clipHasVideo(p, c, t);
       const wantA = clipHasAudio(p, c, t);
       if (!wantV && !wantA) continue;
+      if (wantV && useMatte(c, m)) {
+        let mi = m.kind === 'image' ? undefined : ownMatte.find((i) => i.media.id === m.id && i.lastEnd <= c.in + 1e-3);
+        if (!mi) {
+          const seek = m.kind === 'image' ? 0 : seekFor(c.in);
+          const idx = newInput(m.kind === 'image' ? matteImageInput(m.mattePath!, c.duration) : [...(seek > 0 ? ['-ss', String(seek)] : []), '-i', m.mattePath!]);
+          mi = { index: idx, media: m, seek, lastEnd: 0, vOut: [], aOut: [] };
+          ownMatte.push(mi);
+          instances.push(mi);
+        }
+        mi.lastEnd = m.kind === 'image' ? Infinity : c.in + c.duration * c.speed;
+        matteFor.set(c.id, mi);
+      }
       if (m.kind === 'image') {
         const idx = newInput(['-loop', '1', '-framerate', String(FPS), '-t', String(r(c.duration + 1, 3)), '-i', m.path]);
         const inst: Instance = { index: idx, media: m, seek: 0, lastEnd: 0, vOut: [], aOut: [] };
@@ -161,7 +187,7 @@ export function buildExportPlan(p: Project, opt: ExportOptions, textAssets: Text
       }
       let inst = own.find((i) => i.media.id === m.id && i.lastEnd <= c.in + 1e-3);
       if (!inst) {
-        const seek = c.in > 3 ? Math.floor(c.in - 1) : 0;
+        const seek = seekFor(c.in);
         const idx = newInput([...(seek > 0 ? ['-ss', String(seek)] : []), '-i', m.path]);
         inst = { index: idx, media: m, seek, lastEnd: 0, vOut: [], aOut: [] };
         own.push(inst);
@@ -177,6 +203,62 @@ export function buildExportPlan(p: Project, opt: ExportOptions, textAssets: Text
     (kind === 'v' ? inst.vOut : inst.aOut).push(l);
     return l;
   };
+
+  /**
+   * 클립 하나를 캔버스 크기(W×H, 투명 배경)의 세그먼트로 만든다.
+   * tail=true 는 장면 전환용 꼬리: 끝점 너머를 재생하고, 원본이 모자라면 마지막 프레임을 유지, 페이드는 적용하지 않는다.
+   */
+  function clipSegment(
+    c: Clip,
+    m: MediaItem,
+    o: { src: string; trimStart: number; dur: number; tOff: number; tail: boolean; matte: { src: string; trimStart: number } | null },
+  ): string {
+    const kf = hasKeyframes(c);
+    const lay = layoutClip(m, { ...c, transform: { ...c.transform, x: c.transform.x * k, y: c.transform.y * k } }, W, H);
+    const time = (trimStart: number) => {
+      const ch: string[] = [];
+      if (m.kind === 'image') ch.push(`trim=duration=${r(o.dur)}`, 'setpts=PTS-STARTPTS', `fps=${FPS}`);
+      else {
+        ch.push(`trim=start=${r(trimStart)}:end=${r(trimStart + o.dur * c.speed)}`, `setpts=(PTS-STARTPTS)/${r(c.speed)}`, `fps=${FPS}`);
+        if (o.tail) ch.push(`tpad=stop_mode=clone:stop_duration=${r(o.dur)}`, `trim=duration=${r(o.dur)}`);
+      }
+      return ch;
+    };
+    const sw = kf ? W : lay.w;
+    const sh = kf ? H : lay.h;
+    let cur = L('c');
+    segGraph.push(`[${o.src}]${[...time(o.trimStart), `scale=${sw}:${sh}:flags=bicubic`, 'setsar=1', 'format=rgba'].join(',')}[${cur}]`);
+    if (o.matte) {
+      // AI 배경 제거: 매트 영상(흰색=사람)을 같은 시간·크기로 맞춰 알파로 사용
+      const mt = L('mt');
+      const mo = L('mo');
+      segGraph.push(`[${o.matte.src}]${[...time(o.matte.trimStart), `scale=${sw}:${sh}:flags=bicubic`, 'setsar=1', 'format=gray'].join(',')}[${mt}]`);
+      segGraph.push(`[${cur}][${mt}]alphamerge[${mo}]`);
+      cur = mo;
+    }
+    const chain: string[] = [];
+    const fx = ffmpegFilters(c.filters, k);
+    if (!kf) {
+      if (fx) chain.push(fx);
+      if (c.transform.opacity < 0.999) chain.push(`colorchannelmixer=aa=${r(c.transform.opacity, 4)}`);
+      if (Math.abs(c.transform.rotation) > 0.01) {
+        const ang = r((c.transform.rotation * Math.PI) / 180);
+        chain.push(`rotate=${ang}:ow=${Math.round(lay.rw)}:oh=${Math.round(lay.rh)}:c=none`);
+      }
+    } else chain.push(...keyframedChain(c, m, W, H, FPS, k, fx, o.tOff));
+    if (!o.tail) {
+      if (c.fadeIn > 0) chain.push(`fade=t=in:st=0:d=${r(c.fadeIn)}:alpha=1`);
+      if (c.fadeOut > 0) chain.push(`fade=t=out:st=${r(Math.max(0, c.duration - c.fadeOut))}:d=${r(c.fadeOut)}:alpha=1`);
+    }
+    chain.push('format=yuva420p');
+    const cl = L('c');
+    const bg = L('bg');
+    const seg = L('seg');
+    segGraph.push(`[${cur}]${chain.join(',')}[${cl}]`);
+    segGraph.push(`color=c=black@0.0:s=${W}x${H}:r=${FPS}:d=${r(o.dur)},format=yuva420p[${bg}]`);
+    segGraph.push(`[${bg}][${cl}]overlay=x=${kf ? 0 : lay.x}:y=${kf ? 0 : lay.y}:format=auto,setsar=1,format=yuva420p[${seg}]`);
+    return seg;
+  }
 
   const videoLayers: string[] = []; // 아래→위
   const audioTracks: string[] = [];
@@ -200,34 +282,53 @@ export function buildExportPlan(p: Project, opt: ExportOptions, textAssets: Text
           segGraph.push(`color=c=black@0.0:s=${W}x${H}:r=${FPS}:d=${r(c.start - cursor)},format=yuva420p,setsar=1[${g}]`);
           segs.push(g);
         }
-        const src = take(inst, 'v');
-        const lay = layoutClip(m, { ...c, transform: { ...c.transform, x: c.transform.x * k, y: c.transform.y * k } }, W, H);
-        const chain: string[] = [];
-        if (m.kind === 'image') chain.push(`trim=duration=${r(c.duration)}`, 'setpts=PTS-STARTPTS');
-        else {
-          const a = c.in - inst.seek;
-          chain.push(`trim=start=${r(a)}:end=${r(a + c.duration * c.speed)}`, `setpts=(PTS-STARTPTS)/${r(c.speed)}`);
-        }
-        const fx = ffmpegFilters(c.filters, k);
-        const kf = hasKeyframes(c);
-        if (!kf) {
-          chain.push(`fps=${FPS}`, `scale=${lay.w}:${lay.h}:flags=bicubic`, 'setsar=1', 'format=rgba');
-          if (fx) chain.push(fx);
-          if (c.transform.opacity < 0.999) chain.push(`colorchannelmixer=aa=${r(c.transform.opacity, 4)}`);
-          if (Math.abs(c.transform.rotation) > 0.01) {
-            const ang = r((c.transform.rotation * Math.PI) / 180);
-            chain.push(`rotate=${ang}:ow=${Math.round(lay.rw)}:oh=${Math.round(lay.rh)}:c=none`);
+        const mi = matteFor.get(c.id);
+        let seg = clipSegment(c, m, {
+          src: take(inst, 'v'),
+          trimStart: m.kind === 'image' ? 0 : c.in - inst.seek,
+          dur: c.duration,
+          tOff: 0,
+          tail: false,
+          matte: mi ? { src: take(mi, 'v'), trimStart: m.kind === 'image' ? 0 : c.in - mi.seek } : null,
+        });
+        // ── 장면 전환: 앞 클립의 꼬리(끝점 너머 d초)와 xfade
+        const d = transitionDuration(c);
+        if (d > 1 / FPS) {
+          const prev = prevAdjacent(p, c);
+          const pm = prev && clipHasVideo(p, prev, t) ? getMedia(p, prev.mediaId) : undefined;
+          let tail: string;
+          if (prev && pm) {
+            let srcT = prev.in + prev.duration * prev.speed;
+            // 원본이 끝나면 마지막 프레임을 유지한다 (최소 몇 프레임은 남겨 둔다)
+            if (pm.kind !== 'image' && pm.duration > 0) srcT = Math.max(0, Math.min(srcT, pm.duration - 0.25));
+            const tin =
+              pm.kind === 'image'
+                ? newInput(['-loop', '1', '-framerate', String(FPS), '-t', String(r(d + 1, 3)), '-i', pm.path])
+                : newInput([...(seekFor(srcT) > 0 ? ['-ss', String(seekFor(srcT))] : []), '-i', pm.path]);
+            let tm: { src: string; trimStart: number } | null = null;
+            if (useMatte(prev, pm)) {
+              const mIdx = newInput(
+                pm.kind === 'image' ? matteImageInput(pm.mattePath!, d) : [...(seekFor(srcT) > 0 ? ['-ss', String(seekFor(srcT))] : []), '-i', pm.mattePath!],
+              );
+              tm = { src: `${mIdx}:v`, trimStart: pm.kind === 'image' ? 0 : srcT - seekFor(srcT) };
+            }
+            tail = clipSegment(prev, pm, {
+              src: `${tin}:v`,
+              trimStart: pm.kind === 'image' ? 0 : srcT - seekFor(srcT),
+              dur: d,
+              tOff: prev.duration,
+              tail: true,
+              matte: tm,
+            });
+          } else {
+            tail = L('tail');
+            segGraph.push(`color=c=black@0.0:s=${W}x${H}:r=${FPS}:d=${r(d)},format=yuva420p,setsar=1[${tail}]`);
           }
-          chain.push('format=yuva420p');
-        } else {
-          chain.push(...keyframedChain(c, m, W, H, FPS, k, fx));
+          const x = L('xf');
+          segGraph.push(`[${tail}]settb=1/${FPS}[${tail}t];[${seg}]settb=1/${FPS}[${seg}t]`);
+          segGraph.push(`[${tail}t][${seg}t]xfade=transition=${c.transition!.type}:duration=${r(d)}:offset=0,format=yuva420p[${x}]`);
+          seg = x;
         }
-        const cl = L('c');
-        const bg = L('bg');
-        const seg = L('seg');
-        segGraph.push(`[${src}]${chain.join(',')}[${cl}]`);
-        segGraph.push(`color=c=black@0.0:s=${W}x${H}:r=${FPS}:d=${r(c.duration)},format=yuva420p[${bg}]`);
-        segGraph.push(`[${bg}][${cl}]overlay=x=${kf ? 0 : lay.x}:y=${kf ? 0 : lay.y}:format=auto,setsar=1,format=yuva420p[${seg}]`);
         segs.push(seg);
         cursor = clipEnd(c);
       }
@@ -275,6 +376,7 @@ export function buildExportPlan(p: Project, opt: ExportOptions, textAssets: Text
           ...atempoChain(c.speed),
           `aformat=sample_fmts=fltp:sample_rates=${AR}:channel_layouts=stereo`,
         ];
+        chain.push(...audioFxFilters(c.audioFx));
         if (Math.abs(c.volume - 1) > 1e-4) chain.push(`volume=${r(c.volume, 4)}`);
         if (c.fadeIn > 0) chain.push(`afade=t=in:st=0:d=${r(c.fadeIn)}`);
         if (c.fadeOut > 0) chain.push(`afade=t=out:st=${r(Math.max(0, c.duration - c.fadeOut))}:d=${r(c.fadeOut)}`);
@@ -331,19 +433,20 @@ export function buildExportPlan(p: Project, opt: ExportOptions, textAssets: Text
   } else {
     args.push('-map', '[aout]', '-ac', '1', '-ar', '16000', '-f', 'f32le', '-c:a', 'pcm_f32le', '{{TMP}}/audio.f32');
   }
-  return { args, files, duration: total };
+  const rnnoise = usesRnnoise(p.clips.filter((c) => { const t = p.tracks.find((x) => x.id === c.trackId); return !!t && clipHasAudio(p, c, t); }));
+  return { args, files, duration: total, ...(rnnoise ? { rnnoise } : {}) };
 }
 
 /**
  * 키프레임 클립: 캔버스 크기로 늘린 뒤(투명 1px 테두리) perspective 필터로
  * 네 꼭짓점을 매 프레임 계산된 위치(이동·크기·회전)로 보낸다. 불투명도 애니메이션은 geq 로 알파에 곱한다.
  */
-function keyframedChain(c: Clip, m: MediaItem, W: number, H: number, FPS: number, k: number, fx: string): string[] {
+function keyframedChain(c: Clip, m: MediaItem, W: number, H: number, FPS: number, k: number, fx: string, tOff = 0): string[] {
   const kfs = c.keyframes!;
   const fit = Math.min(W / m.width, H / m.height);
   const hw = (m.width * fit) / 2;
   const hh = (m.height * fit) / 2;
-  const T = `(in/${FPS})`;
+  const T = tOff ? `(in/${FPS}+${r(tOff)})` : `(in/${FPS})`;
   const X = `(${W / 2 + 1}+${ffmpegKfExpr(kfs, 'x', T, (v) => v * k)})`;
   const Y = `(${H / 2 + 1}+${ffmpegKfExpr(kfs, 'y', T, (v) => v * k)})`;
   const S = `(${ffmpegKfExpr(kfs, 'scale', T)})`;
@@ -355,14 +458,14 @@ function keyframedChain(c: Clip, m: MediaItem, W: number, H: number, FPS: number
   };
   const pts = [corner(-1, -1), corner(1, -1), corner(-1, 1), corner(1, 1)];
   const persp = pts.map(([x, y], i) => `x${i}=${escapeExpr(x)}:y${i}=${escapeExpr(y)}`).join(':');
-  const chain = [`fps=${FPS}`, `scale=${W}:${H}:flags=bicubic`, 'setsar=1', 'format=rgba'];
+  const chain: string[] = [];
   if (fx) chain.push(fx);
   const opAnim = animates(c, 'opacity');
   const op0 = kfs[0].transform.opacity;
   if (!opAnim && op0 < 0.999) chain.push(`colorchannelmixer=aa=${r(op0, 4)}`);
   chain.push(`pad=${W + 2}:${H + 2}:1:1:color=black@0`, `perspective=${persp}:sense=destination:eval=frame:interpolation=linear`, `crop=${W}:${H}:1:1`, 'format=yuva420p');
   if (opAnim) {
-    const o = escapeExpr(ffmpegKfExpr(kfs, 'opacity', 'T'));
+    const o = escapeExpr(ffmpegKfExpr(kfs, 'opacity', tOff ? `(T+${r(tOff)})` : 'T'));
     chain.push(`geq=lum=lum(X\\,Y):cb=cb(X\\,Y):cr=cr(X\\,Y):a=alpha(X\\,Y)*(${o})`);
   }
   return chain;

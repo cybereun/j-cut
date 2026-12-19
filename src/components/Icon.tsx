@@ -40,6 +40,7 @@ const P: Record<string, string> = {
   chevL: 'M15 6l-6 6 6 6',
   chevR: 'M9 6l6 6-6 6',
   detach: 'M4 8h10M4 16h16M16 4l4 4-4 4',
+  transition: 'M3 5h9v14H3zM12 5l9 0v14h-9M12 5l-3 14',
 };
 
 export function Icon({ name, size = 18 }: { name: string; size?: number }) {

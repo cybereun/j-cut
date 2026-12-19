@@ -200,7 +200,7 @@ kbd { background: var(--bg4); border-radius: 3px; padding: 0 4px; font-family: i
 .clip.txt { background-color: var(--txt); }
 .clip.sub { background-color: var(--sub); }
 .clip.sel { border: 2px solid #fff; box-shadow: 0 0 0 1px var(--accent); z-index: 2; }
-.clip-label { font-size: 11px; padding: 1px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px #000; position: relative; z-index: 1; pointer-events: none; }
+.clip-label { font-size: 11px; padding: 1px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px #000; position: relative; z-index: 2; pointer-events: none; }
 .clip .wave { display: block; pointer-events: none; position: relative; }
 .clip.vid .wave { background: rgba(0,0,0,0.35); }
 .clip .handle { position: absolute; top: 0; bottom: 0; width: 7px; cursor: ew-resize; z-index: 3; }
@@ -236,3 +236,14 @@ kbd { background: var(--bg4); border-radius: 3px; padding: 0 4px; font-family: i
 .kf-bar select { font-size: 12px; padding: 3px 4px; }
 .clip .kf { position: absolute; bottom: 2px; width: 10px; height: 10px; margin-left: -5px; background: #ffcf33; border: 1px solid #000; transform: rotate(45deg); z-index: 4; cursor: pointer; }
 .clip .kf.cur { background: #fff; }
+
+/* ── 장면 전환 ── */
+.clip .trn { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, rgba(255,255,255,0.55), rgba(255,255,255,0.08)); border-right: 1px dashed rgba(255,255,255,0.8); z-index: 1; display: flex; align-items: flex-end; justify-content: flex-start; padding: 2px 3px; color: #0b0d12; cursor: pointer; }
+.clip .trn svg { background: #fff; border-radius: 3px; padding: 1px; }
+.tr-group { margin: 10px 0 5px; font-size: 11px; color: var(--dim); font-weight: 600; letter-spacing: 0.02em; }
+.tr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 7px; }
+.tr-item { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 4px; background: var(--bg3); border: 1px solid transparent; border-radius: 6px; font-size: 11.5px; }
+.tr-item.on { border-color: var(--accent); color: var(--accent); }
+.tr-item .tr-thumb { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 4px; display: block; }
+.tr-item span { text-align: center; }
+.denoise-chips .chip { font-size: 11.5px; }

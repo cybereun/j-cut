@@ -261,3 +261,89 @@ describe('keyframes', () => {
     for (let t = 0; t <= 6; t += 0.13) expect(fn(t, IF, LT)).toBeCloseTo(transformAt(c, t).x, 6);
   });
 });
+
+describe('transitions', () => {
+  it('stores on the incoming clip, survives silence cut on first piece, dropped by split', async () => {
+    const { prevAdjacent, nearestCut, setTransition, transitionDuration } = await import('../src/core/transitions');
+    let { p, m } = base();
+    const r2 = addMediaClip(p, m);
+    p = r2.project;
+    const b = r2.clip!;
+    const a = p.clips.find((c) => c.id !== b.id)!;
+    expect(prevAdjacent(p, b)?.id).toBe(a.id);
+    expect(prevAdjacent(p, a)).toBeNull();
+    expect(nearestCut(p, [b.trackId], 9.5)?.id).toBe(b.id);
+    p = { ...p, clips: p.clips.map((c) => (c.id === b.id ? setTransition(c, { type: 'wipeleft', duration: 99 }) : c)) };
+    const bb = p.clips.find((c) => c.id === b.id)!;
+    expect(bb.transition).toEqual({ type: 'wipeleft', duration: 10 }); // 클립 길이로 제한
+    expect(transitionDuration(bb)).toBe(10);
+    expect(projectDuration(p)).toBe(20); // 길이 불변
+    const sp = splitClip(p, b.id, 15);
+    const right = sp.clips.find((c) => c.start === 15)!;
+    expect(right.transition).toBeUndefined();
+    expect(sp.clips.find((c) => c.id === b.id)!.transition?.type).toBe('wipeleft');
+    const cut = applySilenceRemoval(p, b.id, [[2, 3], [6, 7]]);
+    const pieces = cut.clips.filter((c) => c.trackId === b.trackId && c.start >= 10 - 1e-9).sort((x, y) => x.start - y.start);
+    expect(pieces.length).toBe(3);
+    expect(pieces[0].transition?.type).toBe('wipeleft');
+    expect(pieces[1].transition).toBeUndefined();
+    expect(setTransition(pieces[0], null).transition).toBeUndefined();
+  });
+
+  it('weight model: fade, wipes, circle and fadeblack endpoints', async () => {
+    const { weightA, fadeColorWeights } = await import('../src/core/transitions');
+    expect(weightA('fade', 0.25, 0, 0, 100, 100)).toBeCloseTo(0.75);
+    expect(weightA('wipeleft', 0.3, 10, 50, 100, 100)).toBe(1);
+    expect(weightA('wipeleft', 0.3, 90, 50, 100, 100)).toBe(0);
+    expect(weightA('wiperight', 0.3, 10, 50, 100, 100)).toBe(0);
+    expect(weightA('circleopen', 0, 50, 50, 100, 100)).toBe(1);
+    expect(weightA('circleopen', 1, 0, 0, 100, 100)).toBe(0);
+    expect(weightA('circleclose', 0.02, 0, 0, 100, 100)).toBeGreaterThan(0.9);
+    for (const p of [0, 0.3, 0.5, 0.9, 1]) {
+      const w = fadeColorWeights(p);
+      expect(w[0] + w[1] + w[2]).toBeCloseTo(1, 5);
+    }
+    expect(fadeColorWeights(0.5)[1]).toBeGreaterThan(0.6); // 가운데는 대부분 검정 (xfade 와 동일)
+  });
+
+  it('export graph uses xfade with a tail from the previous clip', () => {
+    let { p, m } = base();
+    const r2 = addMediaClip(p, m);
+    p = { ...r2.project, clips: r2.project.clips.map((c) => (c.id === r2.clip!.id ? { ...c, transition: { type: 'circleopen' as const, duration: 0.5 } } : c)) };
+    const plan = buildExportPlan(p, { width: 1280, height: 720, fps: 30, quality: 'low', encoder: 'libx264', format: 'mp4', output: 'o.mp4' });
+    const g = plan.files[0].content!;
+    expect(g).toContain('xfade=transition=circleopen:duration=0.5:offset=0');
+    expect(g).toContain('tpad=stop_mode=clone');
+    // 꼬리 입력: 앞 클립 끝(10초) 근처로 탐색
+    expect(plan.args.join(' ')).toMatch(/-ss 8 -i \/m\/a\.mp4/);
+  });
+});
+
+describe('audio fx & background removal plan', () => {
+  it('adds denoise filters and marks RNNoise plans', async () => {
+    const { audioFxFilters, audioFxKey } = await import('../src/core/audioFx');
+    expect(audioFxFilters(undefined)).toEqual([]);
+    expect(audioFxFilters({ denoise: 'off', voice: false })).toEqual([]);
+    expect(audioFxFilters({ denoise: 'medium', voice: false })[0]).toMatch(/^afftdn/);
+    expect(audioFxFilters({ denoise: 'ai', voice: true })).toContain('arnndn=m=sh.rnnn');
+    expect(audioFxKey({ denoise: 'ai', voice: true })).toBe('ai+v');
+    let { p, clip } = base();
+    p = { ...p, clips: p.clips.map((c) => (c.id === clip.id ? { ...c, audioFx: { denoise: 'ai' as const, voice: false } } : c)) };
+    const plan = buildExportPlan(p, { width: 1280, height: 720, fps: 30, quality: 'low', encoder: 'libx264', format: 'mp4', output: 'o.mp4' });
+    expect(plan.rnnoise).toBe(true);
+    expect(plan.files[0].content).toContain('arnndn=m=sh.rnnn');
+    const plain = buildExportPlan(base().p, { width: 1280, height: 720, fps: 30, quality: 'low', encoder: 'libx264', format: 'mp4', output: 'o.mp4' });
+    expect(plain.rnnoise).toBeUndefined();
+  });
+
+  it('merges the matte as alpha only when removeBg is on', () => {
+    let { p, clip, m } = base();
+    p = { ...p, media: [{ ...m, mattePath: '/mattes/a.mp4' }] };
+    const off = buildExportPlan(p, { width: 1280, height: 720, fps: 30, quality: 'low', encoder: 'libx264', format: 'mp4', output: 'o.mp4' });
+    expect(off.files[0].content).not.toContain('alphamerge');
+    p = { ...p, clips: p.clips.map((c) => (c.id === clip.id ? { ...c, removeBg: true } : c)) };
+    const on = buildExportPlan(p, { width: 1280, height: 720, fps: 30, quality: 'low', encoder: 'libx264', format: 'mp4', output: 'o.mp4' });
+    expect(on.files[0].content).toContain('alphamerge');
+    expect(on.args).toContain('/mattes/a.mp4');
+  });
+});

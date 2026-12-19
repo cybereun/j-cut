@@ -23,6 +23,10 @@ function FilterDefs({ k }: { k: number }) {
   return (
     <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden>
       <defs>
+        {/* 배경 제거 매트: 밝기 → 알파 */}
+        <filter id="jcut-l2a" colorInterpolationFilters="sRGB" x="0" y="0" width="100%" height="100%">
+          <feColorMatrix type="luminanceToAlpha" />
+        </filter>
         {list.map((c) => (
           <filter
             key={c.id + JSON.stringify(c.filters) + k.toFixed(3)}
@@ -101,7 +105,7 @@ export function Preview() {
       }
       wasPlaying = s.playing;
       lastT = t;
-      eng.sync(p, t, s.playing);
+      eng.sync(p, t, s.playing, s.runtime);
       const c = canvasRef.current;
       if (!c) return;
       const ctx = c.getContext('2d');

@@ -7,6 +7,8 @@ import { MediaPanel, TextPanel } from './components/MediaPanel';
 import { SilencePanel } from './components/SilencePanel';
 import { SubtitlePanel } from './components/SubtitlePanel';
 import { FilterPanel } from './components/FilterPanel';
+import { TransitionPanel } from './components/FxPanels';
+import { ensureAllAudioFx, initFxListeners } from './fxActions';
 import { ExportDialog } from './components/ExportDialog';
 import { Icon } from './components/Icon';
 import { api } from './api';
@@ -19,6 +21,7 @@ const TABS: Array<{ id: LeftTab; label: string; icon: string }> = [
   { id: 'text', label: '텍스트', icon: 'text' },
   { id: 'subtitle', label: '자막', icon: 'cc' },
   { id: 'silence', label: '무음 컷', icon: 'scissors' },
+  { id: 'transition', label: '전환', icon: 'transition' },
   { id: 'filter', label: '필터', icon: 'filter' },
 ];
 
@@ -203,6 +206,10 @@ export function App() {
   useShortcuts();
   useAutosave();
   useFonts();
+  // 잡음 제거 클립의 미리듣기 처리본 준비 (프로젝트 열기·실행 취소 포함)
+  const project = useStore((s) => s.project);
+  useEffect(() => initFxListeners(), []);
+  useEffect(() => ensureAllAudioFx(project), [project]);
 
   useEffect(() => {
     document.title = `${dirty ? '● ' : ''}${path ? path.split(/[\\/]/).pop() : name} — J-Cut`;
@@ -255,6 +262,7 @@ export function App() {
           {tab === 'text' && <TextPanel />}
           {tab === 'subtitle' && <SubtitlePanel />}
           {tab === 'silence' && <SilencePanel />}
+          {tab === 'transition' && <TransitionPanel />}
           {tab === 'filter' && <FilterPanel />}
         </aside>
         <section className="center">

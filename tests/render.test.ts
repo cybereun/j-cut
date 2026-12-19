@@ -130,3 +130,138 @@ describe('keyframe render', () => {
     expect((await px(1, 640 + 85, 360 - 85))[0]).toBeLessThan(40);
   });
 });
+
+describe('transition render', () => {
+  it('matches the preview weight model for xfade transitions (incl. held last frame)', async () => {
+    const { ffmpeg } = ff.paths();
+    const RED = path.join(TMP, 'red.mp4');
+    const BLUE = path.join(TMP, 'blue.mp4');
+    await ff.run(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=0xff0000:s=640x360:r=30:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', RED]);
+    await ff.run(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=0x0000ff:s=640x360:r=30:d=3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', BLUE]);
+    const red = await mkMedia(RED, 'red');
+    const blue = await mkMedia(BLUE, 'blue');
+    const W = 640;
+    const H = 360;
+    for (const type of ['fade', 'fadeblack', 'wipeleft', 'slideup', 'circleopen', 'radial'] as const) {
+      let p = createProject(W, H, 30);
+      p = { ...p, media: [red, blue] };
+      const a = addMediaClip(p, red);
+      const b = addMediaClip(a.project, blue);
+      p = b.project;
+      p = { ...p, clips: p.clips.map((c) => (c.id === b.clip!.id ? { ...c, duration: 2, transition: { type, duration: 1 } } : c)) };
+      expect(projectDuration(p)).toBeCloseTo(4, 3);
+      const out = path.join(TMP, `tr_${type}.mp4`);
+      const plan = buildExportPlan(p, { width: W, height: H, fps: 30, quality: 'high', encoder: 'libx264', format: 'mp4', output: out });
+      expect(plan.args.join(' ')).toContain('graph.txt');
+      await ff.runExport(plan, path.join(TMP, `trjob_${type}`), () => {});
+      const o = await ff.probe(out);
+      expect(Math.abs(o.duration - 4)).toBeLessThan(0.1);
+      // 프레임 단위로 추출해 수식과 비교 (출력 프레임 n → 진행률 p = (n - 60) / 30)
+      const frame = async (n: number) =>
+        (await ff.run(ffmpeg, ['-v', 'error', '-i', out, '-vf', `select=eq(n\\,${n}),format=rgb24`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])).stdout as Buffer;
+      const at = (buf: Buffer, x: number, y: number) => [buf[(y * W + x) * 3], buf[(y * W + x) * 3 + 2]];
+      const f0 = await frame(45);
+      expect(at(f0, 320, 180)[0]).toBeGreaterThan(220); // 전환 전: 빨강
+      const f2 = await frame(105);
+      expect(at(f2, 320, 180)[1]).toBeGreaterThan(220); // 전환 후: 파랑
+      const n = 75;
+      const pr = (n - 60) / 30;
+      const f1 = await frame(n);
+      const pts: Array<[number, number]> = [[40, 40], [600, 40], [320, 180], [100, 300], [540, 320], [320, 20], [320, 340]];
+      for (const [x, y] of pts) {
+        const [rr, bb] = at(f1, x, y);
+        if (type === 'slideup') {
+          // A 는 위로 p*H 만큼 밀려나고 B 가 아래에서 들어온다
+          const expectA = y < H * (1 - pr) ? 1 : 0;
+          if (Math.abs(y - H * (1 - pr)) < 12) continue;
+          expect(Math.abs(rr / 255 - expectA)).toBeLessThan(0.15);
+          continue;
+        }
+        const { weightA, fadeColorWeights } = await import('../src/core/transitions');
+        const wA = weightA(type, pr, x, y, W, H);
+        const wB = type === 'fadeblack' ? fadeColorWeights(pr)[2] : 1 - wA;
+        if (type === 'wipeleft' && Math.abs(x - W * (1 - pr)) < 12) continue;
+        if (type === 'radial' && x === W / 2 && y === H / 2) continue; // 중심은 각도가 정의되지 않음
+        expect(Math.abs(rr / 255 - wA), `${type} R @${x},${y}`).toBeLessThan(0.13);
+        expect(Math.abs(bb / 255 - wB), `${type} B @${x},${y}`).toBeLessThan(0.13);
+      }
+    }
+  });
+});
+
+describe('noise removal render', () => {
+  it('reduces background noise with afftdn and RNNoise', async () => {
+    const { ffmpeg } = ff.paths();
+    const NOISY = path.join(TMP, 'noisy.wav');
+    // 0~1초 목소리 대신 사인파 + 전 구간 백색 잡음
+    await ff.run(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', "sine=f=300:d=3,volume='if(lt(t,1),0.5,0)':eval=frame", '-f', 'lavfi', '-i', 'anoisesrc=d=3:a=0.03:r=48000:c=white',
+      '-filter_complex', '[0][1]amix=normalize=0', '-ar', '48000', '-ac', '2', NOISY]);
+    const m = await mkMedia(NOISY, 'noisy');
+    const noiseDb = async (file: string) => {
+      const lv: Float32Array = await ff.audioLevels(file);
+      const seg = Array.from(lv.slice(180, 280));
+      return seg.reduce((a, b) => a + b, 0) / seg.length;
+    };
+    const base = await noiseDb(NOISY);
+    for (const denoise of ['medium', 'ai'] as const) {
+      let p = createProject(640, 360, 30);
+      p = { ...p, media: [m] };
+      const r = addMediaClip(p, m);
+      p = { ...r.project, clips: r.project.clips.map((c) => ({ ...c, audioFx: { denoise, voice: denoise === 'ai' } })) };
+      const out = path.join(TMP, `dn_${denoise}.wav`);
+      const plan = buildExportPlan(p, { width: 640, height: 360, fps: 30, quality: 'low', encoder: 'libx264', format: 'wav', output: out });
+      expect(!!plan.rnnoise).toBe(denoise === 'ai');
+      await ff.runExport(plan, path.join(TMP, `dnjob_${denoise}`), () => {});
+      const after = await noiseDb(out);
+      expect(after, denoise).toBeLessThan(base - 10);
+      // 신호 구간은 남아 있어야 한다 (RNNoise 는 말소리만 남기므로 사인파는 제외)
+      if (denoise !== 'ai') {
+        const lv: Float32Array = await ff.audioLevels(out);
+        const sig = Array.from(lv.slice(20, 80)).reduce((a, b) => a + b, 0) / 60;
+        const sig0 = Array.from((await ff.audioLevels(NOISY)).slice(20, 80) as Float32Array).reduce((a: number, b: number) => a + b, 0) / 60;
+        expect(Math.abs(sig - sig0), denoise).toBeLessThan(1.5);
+      }
+    }
+  });
+});
+
+describe('background removal render', () => {
+  it('builds a matte through the matte pipeline and applies it with alphamerge', async () => {
+    const m0 = await mkMedia(SRC, 'talk');
+    const s = ff.matteStart(SRC, m0, path.join(TMP, 'mattes_' + Date.now()));
+    expect(s.id).toBeGreaterThan(0);
+    let n = 0;
+    for (;;) {
+      const fr: Buffer | null = await ff.matteNext(s.id);
+      if (!fr) break;
+      expect(fr.length).toBe(s.width * s.height * 3);
+      // 가짜 AI 결과: 왼쪽 절반만 사람(흰색)
+      const mask = new Uint8Array(s.width * s.height);
+      for (let y = 0; y < s.height; y++) mask.fill(255, y * s.width, y * s.width + s.width / 2);
+      await ff.matteWrite(s.id, mask);
+      n++;
+    }
+    expect(Math.abs(n - s.frames)).toBeLessThan(3);
+    const mattePath: string = await ff.matteFinish(s.id);
+    expect(fs.existsSync(mattePath)).toBe(true);
+
+    const m = { ...m0, mattePath };
+    let p = createProject(640, 360, 30);
+    p = { ...p, background: '#0000ff', media: [m] };
+    const r = addMediaClip(p, m);
+    p = { ...r.project, clips: r.project.clips.map((c) => ({ ...c, removeBg: true, in: 4, duration: 2 })) };
+    const out = path.join(TMP, 'matte_out.mp4');
+    const plan = buildExportPlan(p, { width: 640, height: 360, fps: 30, quality: 'high', encoder: 'libx264', format: 'mp4', output: out });
+    await ff.runExport(plan, path.join(TMP, 'mattejob'), () => {});
+    const { ffmpeg } = ff.paths();
+    const px = async (t: number, x: number, y: number) =>
+      [...(await ff.run(ffmpeg, ['-v', 'error', '-ss', String(t), '-i', out, '-frames:v', '1', '-vf', `format=rgb24,crop=1:1:${x}:${y}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])).stdout];
+    // 오른쪽 절반은 배경(파랑), 왼쪽은 원본 영상
+    for (const t of [0.5, 1.5]) {
+      const right = await px(t, 560, 180);
+      expect(right[2]).toBeGreaterThan(230);
+      expect(right[0]).toBeLessThan(25);
+      expect(right[1]).toBeLessThan(25);
+    }
+  });
+});

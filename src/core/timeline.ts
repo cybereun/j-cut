@@ -207,6 +207,7 @@ export function splitClip(p: Project, id: string, t: number): Project {
       in: c.type === 'media' ? c.in + leftDur * c.speed : c.in,
       fadeIn: 0,
       keyframes: shiftKeyframes(c.keyframes, leftDur),
+      transition: undefined,
     };
     return [left, right];
   });
@@ -369,6 +370,7 @@ export function applySilenceRemoval(p: Project, clipId: string, silences: Array<
       fadeIn: i === 0 ? c.fadeIn : 0,
       fadeOut: i === kept.length - 1 ? c.fadeOut : 0,
       keyframes: shiftKeyframes(c.keyframes, (a - srcStart) / c.speed),
+      transition: i === 0 ? c.transition : undefined,
     });
     tl += dur;
   });
@@ -430,7 +432,7 @@ export function detachAudio(p: Project, clipId: string): Project {
     p = addTrack(p, 'audio');
     audioTrack = p.tracks[p.tracks.length - 1];
   }
-  const ac: Clip = { ...c, id: uid('clip'), trackId: audioTrack.id, transform: { ...DEFAULT_TRANSFORM }, keyframes: undefined, filters: { ...DEFAULT_FILTERS } };
+  const ac: Clip = { ...c, id: uid('clip'), trackId: audioTrack.id, transform: { ...DEFAULT_TRANSFORM }, keyframes: undefined, transition: undefined, removeBg: undefined, filters: { ...DEFAULT_FILTERS } };
   // 오디오 트랙 클립은 영상 미디어를 참조하지만 오디오만 사용한다
   return { ...p, clips: [...p.clips.map((x) => (x.id === clipId ? { ...x, volume: 0 } : x)), ac] };
 }
