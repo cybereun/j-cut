@@ -27,6 +27,23 @@ export function SilencePanel() {
 
   const loading = targets.some((c) => !runtime[c.mediaId!]?.levels);
 
+  // 대상 클립 구간의 음량으로 임계값 자동 설정 (사용자가 직접 바꾸기 전까지)
+  const touched = useRef(false);
+  const targetLevels = useMemo(() => {
+    const parts: number[] = [];
+    for (const c of targets) {
+      const lv = runtime[c.mediaId!]?.levels;
+      if (!lv) return null;
+      const i0 = Math.max(0, Math.floor(c.in / LEVEL_STEP));
+      const i1 = Math.min(lv.length, Math.ceil((c.in + c.duration * c.speed) / LEVEL_STEP));
+      for (let i = i0; i < i1; i++) parts.push(lv[i]);
+    }
+    return parts.length ? parts : null;
+  }, [targets, runtime]);
+  useEffect(() => {
+    if (!touched.current && targetLevels) setOpt((o) => ({ ...o, thresholdDb: suggestThreshold(targetLevels) }));
+  }, [targetLevels]);
+
   const ranges = useMemo(() => {
     const out: Record<string, Array<[number, number]>> = {};
     const cache = new Map<string, Array<[number, number]>>();
@@ -51,9 +68,8 @@ export function SilencePanel() {
   const count = Object.values(ranges).reduce((s, r) => s + r.length, 0);
 
   const auto = () => {
-    const c = targets[0];
-    const lv = c && runtime[c.mediaId!]?.levels;
-    if (lv) setOpt({ ...opt, thresholdDb: suggestThreshold(lv) });
+    touched.current = false;
+    if (targetLevels) setOpt({ ...opt, thresholdDb: suggestThreshold(targetLevels) });
   };
 
   const apply = () => {
@@ -82,7 +98,7 @@ export function SilencePanel() {
         <>
           {first && runtime[first.mediaId!]?.levels && <LevelGraph clip={first} levels={runtime[first.mediaId!]!.levels!} ranges={ranges[first.id] || []} threshold={opt.thresholdDb} />}
           <Section title="감지 설정" right={<button className="text-btn" onClick={auto} title="음량 분포로 임계값 자동 설정"><Icon name="wand" size={13} /> 자동</button>}>
-            <Slider label="무음 기준" value={opt.thresholdDb} min={-70} max={-10} step={1} onChange={(v) => setOpt({ ...opt, thresholdDb: v })} format={(v) => v + ' dB'} />
+            <Slider label="무음 기준" value={opt.thresholdDb} min={-70} max={-10} step={1} onChange={(v) => { touched.current = true; setOpt({ ...opt, thresholdDb: v }); }} format={(v) => v + ' dB'} />
             <Slider label="최소 무음 길이" value={opt.minSilence} min={0.1} max={3} step={0.05} onChange={(v) => setOpt({ ...opt, minSilence: v })} format={(v) => v.toFixed(2) + 's'} />
             <Slider label="앞뒤 여유" value={opt.padding} min={0} max={0.6} step={0.01} onChange={(v) => setOpt({ ...opt, padding: v })} format={(v) => v.toFixed(2) + 's'} />
             <Slider label="잡음 무시" value={opt.minSound} min={0} max={0.5} step={0.01} onChange={(v) => setOpt({ ...opt, minSound: v })} format={(v) => v.toFixed(2) + 's'} />
@@ -101,7 +117,7 @@ export function SilencePanel() {
           <button className="accent big-btn" disabled={!count || loading} onClick={apply}>
             <Icon name="scissors" size={16} /> 무음 구간 잘라내기
           </button>
-          <div className="hint">타임라인의 빨간 줄무늬가 잘릴 구간입니다. 적용 후에도 Ctrl+Z 로 되돌릴 수 있어요.</div>
+          <div className="hint">타임라인의 빨간 줄무늬가 잘릴 구간입니다. 말소리가 잘리면 ‘무음 기준’을 낮추거나(왼쪽으로) ‘앞뒤 여유’를 늘리세요. 적용 후에도 Ctrl+Z 로 되돌릴 수 있어요.</div>
         </>
       )}
     </div>

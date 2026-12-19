@@ -450,3 +450,52 @@ export function migrateProject(raw: any): Project {
     })),
   };
 }
+
+/**
+ * 구간 잘라내기: [a, b) 를 지우고 뒤쪽을 당긴다 (잠기지 않은 트랙, trackIds 가 있으면 그 트랙만).
+ * 구간에 걸친 클립은 앞·뒤 조각으로 나뉜다.
+ */
+export function removeRange(p: Project, a: number, b: number, trackIds?: string[]): Project {
+  if (b < a) [a, b] = [b, a];
+  const len = b - a;
+  if (len <= EPS) return p;
+  const locked = new Set(p.tracks.filter((tr) => tr.locked).map((tr) => tr.id));
+  const affected = (c: Clip) => !locked.has(c.trackId) && (!trackIds || trackIds.includes(c.trackId));
+  const clips: Clip[] = [];
+  for (const c of p.clips) {
+    if (!affected(c)) {
+      clips.push(c);
+      continue;
+    }
+    const s = c.start;
+    const e = clipEnd(c);
+    if (e <= a + EPS) clips.push(c);
+    else if (s >= b - EPS) clips.push({ ...c, start: s - len });
+    else {
+      // 앞 조각
+      if (a - s >= MIN_CLIP) clips.push({ ...c, duration: a - s, fadeOut: 0 });
+      // 뒤 조각
+      if (e - b >= MIN_CLIP) {
+        const cut = b - s; // 클립 앞에서 잘려 나간 길이 (s < b)
+        clips.push({
+          ...c,
+          id: a - s >= MIN_CLIP ? uid('clip') : c.id,
+          start: a,
+          duration: e - b,
+          in: c.type === 'media' ? c.in + cut * c.speed : c.in,
+          fadeIn: 0,
+          keyframes: shiftKeyframes(c.keyframes, cut),
+          transition: undefined,
+        });
+      }
+    }
+  }
+  return { ...p, clips };
+}
+
+/** 플레이헤드 기준 왼쪽/오른쪽 삭제 (CapCut 의 ‘왼쪽 삭제·오른쪽 삭제’). 같은 트랙의 뒤 클립을 당긴다 */
+export function deleteSideAt(p: Project, clipId: string, t: number, side: 'left' | 'right'): Project {
+  const c = p.clips.find((x) => x.id === clipId);
+  if (!c || t <= c.start + EPS || t >= clipEnd(c) - EPS) return p;
+  return side === 'left' ? removeRange(p, c.start, t, [c.trackId]) : removeRange(p, t, clipEnd(c), [c.trackId]);
+}

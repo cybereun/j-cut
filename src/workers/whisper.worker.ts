@@ -13,6 +13,15 @@ type Msg =
 
 const post = (m: any) => (self as any).postMessage(m);
 
+async function gpuAvailable(): Promise<boolean> {
+  try {
+    const gpu = (navigator as any).gpu;
+    return !!gpu && !!(await gpu.requestAdapter());
+  } catch {
+    return false;
+  }
+}
+
 async function load(model: string, device: 'webgpu' | 'wasm') {
   const key = model + '|' + device;
   if (asr && loadedKey === key) return;
@@ -42,6 +51,8 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
   if (m.type !== 'transcribe') return;
   try {
     let device = m.device;
+    // navigator.gpu 가 있어도 어댑터가 없으면(GPU 없는 PC·가상 머신) WebGPU 를 쓸 수 없다
+    if (device === 'webgpu' && !(await gpuAvailable())) device = 'wasm';
     try {
       await load(m.model, device);
     } catch (err) {

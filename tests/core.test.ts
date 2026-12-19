@@ -3,7 +3,7 @@ import {
   addMediaClip, applySilenceRemoval, createProject, deleteClip, findFreeStart, moveClip, projectDuration,
   setClipSpeed, splitClip, trimClip, clipEnd, detachAudio,
 } from '../src/core/timeline';
-import { detectSilences, suggestThreshold } from '../src/core/silence';
+import { detectSilences, suggestThreshold, DEFAULT_SILENCE } from '../src/core/silence';
 import { parseSrt, toSrt, splitLongCues, formatSrtTime } from '../src/core/srt';
 import { colorMatrix, ffmpegFilters, svgFilterPrimitives } from '../src/core/effects';
 import { DEFAULT_FILTERS, MediaItem } from '../src/core/types';
@@ -112,20 +112,39 @@ describe('silence', () => {
     const levels = lv([[1, -20], [1, -60], [1, -20], [0.2, -60], [1, -20]]);
     const s = detectSilences(levels, { thresholdDb: -40, minSilence: 0.5, padding: 0.1, minSound: 0.05 });
     expect(s.length).toBe(1);
-    expect(s[0][0]).toBeCloseTo(1.1);
-    expect(s[0][1]).toBeCloseTo(1.9);
+    // 50ms 평활화로 소리 경계가 20ms 넓어진다
+    expect(s[0][0]).toBeCloseTo(1.12);
+    expect(s[0][1]).toBeCloseTo(1.88);
   });
   it('treats short blips as silence and keeps edges', () => {
     const levels = lv([[1, -60], [0.03, -10], [1, -60], [1, -20]]);
     const s = detectSilences(levels, { thresholdDb: -40, minSilence: 0.5, padding: 0.1, minSound: 0.1 });
     expect(s.length).toBe(1);
     expect(s[0][0]).toBe(0);
-    expect(s[0][1]).toBeCloseTo(1.93);
+    expect(s[0][1]).toBeCloseTo(1.91);
   });
   it('suggests a threshold between noise and speech', () => {
     const t = suggestThreshold(lv([[5, -55], [5, -18]]));
     expect(t).toBeGreaterThan(-55);
     expect(t).toBeLessThan(-18);
+  });
+  it('auto threshold keeps quiet syllables when there is little silence', () => {
+    // 말소리 대부분(-15 ~ -40dB, 작은 음절 포함), 무음은 6% (방 소음 -62dB)
+    const parts: Array<[number, number]> = [];
+    for (let i = 0; i < 20; i++) parts.push([0.6, -16], [0.15, -41], [0.4, -24], [0.1, -38]);
+    parts.push([1.5, -62]);
+    for (let i = 0; i < 4; i++) parts.push([0.6, -18], [0.15, -42]);
+    const levels = lv(parts);
+    const t = suggestThreshold(levels);
+    expect(t).toBeLessThan(-43); // 작은 음절(-42)보다 낮아야 한다
+    const s = detectSilences(levels, { ...DEFAULT_SILENCE, thresholdDb: t });
+    expect(s.length).toBe(1); // 진짜 무음 1.5초만
+    expect(s[0][1] - s[0][0]).toBeGreaterThan(1);
+    // 소리가 계속되는 영상 (무음 없음) → 자르지 않는다
+    const cont = lv([[10, -20], [3, -30], [5, -22]]);
+    expect(detectSilences(cont, { ...DEFAULT_SILENCE, thresholdDb: suggestThreshold(cont) }).length).toBe(0);
+    // 완전 무음(디지털 0)이 섞인 경우
+    expect(suggestThreshold(lv([[3, -100], [5, -12]]))).toBeLessThanOrEqual(-60);
   });
 });
 
@@ -345,5 +364,35 @@ describe('audio fx & background removal plan', () => {
     const on = buildExportPlan(p, { width: 1280, height: 720, fps: 30, quality: 'low', encoder: 'libx264', format: 'mp4', output: 'o.mp4' });
     expect(on.files[0].content).toContain('alphamerge');
     expect(on.args).toContain('/mattes/a.mp4');
+  });
+});
+
+describe('cut tools', () => {
+  it('removeRange cuts across tracks and ripples', async () => {
+    const { removeRange, deleteSideAt } = await import('../src/core/timeline');
+    let { p, m, clip } = base();
+    const text = makeTextClip(p.tracks[0].id, 1, 6, 'T', false, p);
+    p = { ...p, clips: [...p.clips, text] };
+    const r = removeRange(p, 3, 5);
+    expect(projectDuration(r)).toBeCloseTo(8);
+    const vids = r.clips.filter((c) => c.trackId === clip.trackId).sort((a, b) => a.start - b.start);
+    expect(vids.length).toBe(2);
+    expect(vids[0].duration).toBeCloseTo(3);
+    expect(vids[1].start).toBeCloseTo(3);
+    expect(vids[1].in).toBeCloseTo(5);
+    expect(vids[1].duration).toBeCloseTo(5);
+    const texts = r.clips.filter((c) => c.type === 'text').sort((a, b) => a.start - b.start);
+    expect(texts.map((t) => [t.start, t.duration])).toEqual([[1, 2], [3, 2]]);
+    // 잠긴 트랙은 그대로
+    const locked = { ...p, tracks: p.tracks.map((t) => (t.id === p.tracks[0].id ? { ...t, locked: true } : t)) };
+    expect(removeRange(locked, 3, 5).clips.filter((c) => c.type === 'text').length).toBe(1);
+    // 왼쪽/오른쪽 삭제
+    const left = deleteSideAt(p, clip.id, 4, 'left');
+    const lc = left.clips.find((c) => c.trackId === clip.trackId)!;
+    expect([lc.start, lc.in, lc.duration]).toEqual([0, 4, 6]);
+    expect(left.clips.find((c) => c.type === 'text')!.start).toBe(1); // 다른 트랙은 그대로
+    const right = deleteSideAt(p, clip.id, 4, 'right');
+    expect(right.clips.find((c) => c.trackId === clip.trackId)!.duration).toBeCloseTo(4);
+    void m;
   });
 });

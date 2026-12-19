@@ -4,7 +4,7 @@ import { st } from './store/store';
 import { MediaItem, Project } from './core/types';
 import {
   addMediaClip, clipEnd, deleteClip, detachAudio, getMedia, makeTextClip, migrateProject, projectDuration,
-  splitAllAt, splitClip, uid, ensureSubtitleTrack, findFreeStart, createProject,
+  splitAllAt, splitClip, uid, ensureSubtitleTrack, findFreeStart, createProject, removeRange, deleteSideAt,
 } from './core/timeline';
 import { buildExportPlan, ExportOptions, ExportPlan, TextTrackAsset } from './core/exportGraph';
 import { drawText, textFrameTimes } from './core/textRender';
@@ -120,6 +120,54 @@ export function splitAtPlayhead() {
   const sel = s.project.clips.find((c) => c.id === s.selectedId);
   if (sel && t > sel.start && t < clipEnd(sel)) s.commit((p) => splitClip(p, sel.id, t));
   else s.commit((p) => splitAllAt(p, t));
+}
+
+/** 플레이헤드 기준 왼쪽/오른쪽 삭제: 선택 클립(없으면 플레이헤드 아래 가장 위 영상 클립) */
+export function deleteSide(side: 'left' | 'right') {
+  const s = st();
+  const t = s.time;
+  const p = s.project;
+  let c = p.clips.find((x) => x.id === s.selectedId);
+  if (!c || t <= c.start || t >= clipEnd(c)) {
+    const order = p.tracks.map((x) => x.id);
+    c = p.clips
+      .filter((x) => x.type === 'media' && t > x.start && t < clipEnd(x) && !p.tracks.find((tr) => tr.id === x.trackId)?.locked)
+      .sort((a, b) => order.indexOf(b.trackId) - order.indexOf(a.trackId))[0];
+  }
+  if (!c) return s.notify('플레이헤드가 클립 위에 있어야 합니다', 'error');
+  const id = c.id;
+  const start = c.start;
+  s.commit((pp) => deleteSideAt(pp, id, t, side));
+  s.set({ time: side === 'left' ? start : t, selectedId: id });
+  s.notify(side === 'left' ? '플레이헤드 왼쪽을 잘라냈습니다' : '플레이헤드 오른쪽을 잘라냈습니다');
+}
+
+/** 시작/끝 표시 */
+export function setMark(which: 'in' | 'out') {
+  const s = st();
+  const t = s.time;
+  if (which === 'in') s.set({ markIn: t, markOut: s.markOut !== null && s.markOut <= t ? null : s.markOut });
+  else s.set({ markOut: t, markIn: s.markIn !== null && s.markIn >= t ? null : s.markIn });
+}
+
+/** 표시한 구간을 모든 (잠기지 않은) 트랙에서 잘라내고 당기기 */
+export function cutMarkedRange() {
+  const s = st();
+  const { markIn: a, markOut: b } = s;
+  if (a === null || b === null || b - a < 0.01) return s.notify('먼저 구간 시작(I)과 끝(O)을 표시하세요', 'error');
+  s.commit((p) => removeRange(p, a, b));
+  s.set({ markIn: null, markOut: null, time: a, selectedId: null });
+  s.notify(`${(b - a).toFixed(2)}초 구간을 잘라냈습니다`);
+}
+
+/** 블레이드 도구로 클릭한 위치에서 클립 분할 */
+export function bladeAt(clipId: string, t: number) {
+  const s = st();
+  const c = s.project.clips.find((x) => x.id === clipId);
+  if (!c || t <= c.start + 0.02 || t >= clipEnd(c) - 0.02) return;
+  if (s.project.tracks.find((x) => x.id === c.trackId)?.locked) return;
+  s.commit((p) => splitClip(p, clipId, t));
+  s.set({ time: t });
 }
 
 export function deleteSelected(ripple = false) {

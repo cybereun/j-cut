@@ -125,6 +125,33 @@ fs.mkdirSync(OUT, { recursive: true });
   assert.ok(ok && fs.existsSync(out), '내보내기 결과 파일');
   await win.screenshot({ path: path.join(OUT, '03-final.png') });
 
+  // 7-1. 자르기 도구: 블레이드 클릭 분할, 왼쪽 삭제(Q), 구간 표시(I/O) + 구간 삭제
+  await win.evaluate(() => window.__jcut.store.getState().set({ selectedId: null, time: 0 }));
+  const before = (await S()).clips.length;
+  await win.click('[data-tool="blade"]');
+  const lastClip = win.locator('.clip.vid').last();
+  const lb = await lastClip.boundingBox();
+  await win.mouse.move(lb.x + lb.width / 2, lb.y + 30);
+  await win.waitForSelector('.blade-line');
+  await win.mouse.click(lb.x + lb.width / 2, lb.y + 30);
+  assert.strictEqual((await S()).clips.length, before + 1, '블레이드 클릭으로 분할');
+  await win.keyboard.press('v');
+  let d0 = await win.evaluate(() => { const p = window.__jcut.store.getState().project; return Math.max(...p.clips.map((c) => c.start + c.duration)); });
+  await win.evaluate(() => { const s = window.__jcut.store.getState(); const c = s.project.clips.filter((x) => x.type === 'media').sort((a, b) => a.start - b.start)[0]; s.set({ selectedId: c.id, time: c.start + c.duration / 2 }); });
+  const firstDur = await win.evaluate(() => { const s = window.__jcut.store.getState(); return s.project.clips.find((c) => c.id === s.selectedId).duration; });
+  await win.click('[data-act="del-left"]');
+  let d1 = await win.evaluate(() => { const p = window.__jcut.store.getState().project; return Math.max(...p.clips.filter((c) => c.type === 'media').map((c) => c.start + c.duration)); });
+  assert.ok(d1 < d0 - firstDur / 2 + 0.05, `왼쪽 삭제 후 당겨짐: ${d0} → ${d1}`);
+  await win.evaluate(() => window.__jcut.store.getState().set({ selectedId: null, time: 1 }));
+  await win.keyboard.press('i');
+  await win.evaluate(() => window.__jcut.store.getState().set({ time: 2 }));
+  await win.keyboard.press('o');
+  await win.waitForSelector('.range-mark');
+  await win.screenshot({ path: path.join(OUT, '03b-cut-tools.png') });
+  await win.click('[data-act="cut-range"]');
+  const d2 = await win.evaluate(() => { const p = window.__jcut.store.getState().project; return Math.max(...p.clips.filter((c) => c.type === 'media').map((c) => c.start + c.duration)); });
+  assert.ok(Math.abs(d1 - 1 - d2) < 0.02, `구간 1초 삭제: ${d1} → ${d2}`);
+
   // 8. 장면 전환: 빨강(2초) → 파랑 클립, 전환 탭에서 '왼쪽 와이프' 클릭 → 프리뷰 픽셀 확인
   await win.evaluate(() => window.__jcut.store.getState().commit((pp) => ({ ...pp, clips: [] })));
   await win.evaluate(async (f) => window.__jcut.actions.importFiles(f, true), [path.join(TMP, 'red.mp4'), path.join(TMP, 'blue.mp4')]);

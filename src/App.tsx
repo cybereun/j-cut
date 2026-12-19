@@ -12,7 +12,7 @@ import { ensureAllAudioFx, initFxListeners } from './fxActions';
 import { ExportDialog } from './components/ExportDialog';
 import { Icon } from './components/Icon';
 import { api } from './api';
-import { deleteSelected, duplicateSelected, loadProjectText, newProject, openProject, saveProject, serialize, splitAtPlayhead, importFiles } from './actions';
+import { cutMarkedRange, deleteSide, setMark, deleteSelected, duplicateSelected, loadProjectText, newProject, openProject, saveProject, serialize, splitAtPlayhead, importFiles } from './actions';
 import { clamp, isTyping } from './util';
 import { projectDuration } from './core/timeline';
 
@@ -56,7 +56,36 @@ function useShortcuts() {
           break;
         case 'Delete':
         case 'Backspace':
-          deleteSelected(e.shiftKey);
+          if (!s.selectedId && s.markIn !== null && s.markOut !== null) cutMarkedRange();
+          else deleteSelected(e.shiftKey);
+          break;
+        case 'b':
+        case 'B':
+          s.set({ tool: s.tool === 'blade' ? 'select' : 'blade' });
+          break;
+        case 'v':
+        case 'V':
+          s.set({ tool: 'select' });
+          break;
+        case 'q':
+        case 'Q':
+          deleteSide('left');
+          break;
+        case 'w':
+        case 'W':
+          deleteSide('right');
+          break;
+        case 'i':
+        case 'I':
+          setMark('in');
+          break;
+        case 'o':
+        case 'O':
+          setMark('out');
+          break;
+        case 'x':
+        case 'X':
+          cutMarkedRange();
           break;
         case 'ArrowLeft':
           e.preventDefault();
@@ -84,7 +113,7 @@ function useShortcuts() {
           s.set({ snap: !s.snap });
           break;
         case 'Escape':
-          s.set({ selectedId: null });
+          s.set({ selectedId: null, tool: 'select', markIn: null, markOut: null });
           break;
         case 'k':
         case 'K':

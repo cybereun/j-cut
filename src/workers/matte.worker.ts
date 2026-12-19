@@ -16,6 +16,24 @@ const post = (m: any, transfer: Transferable[] = []) => (self as any).postMessag
 
 let model: any = null;
 let processor: any = null;
+let current: 'webgpu' | 'wasm' = 'wasm';
+
+async function gpuAvailable(): Promise<boolean> {
+  try {
+    const gpu = (navigator as any).gpu;
+    return !!gpu && !!(await gpu.requestAdapter());
+  } catch {
+    return false;
+  }
+}
+
+async function infer(rgb: Uint8Array, width: number, height: number) {
+  const image = new RawImage(rgb, width, height, 3);
+  const { pixel_values } = await processor(image);
+  const { output } = await model({ input: pixel_values });
+  const mask = await RawImage.fromTensor(output[0].mul(255).to('uint8')).resize(width, height);
+  return new Uint8Array(mask.data.length === width * height ? mask.data : mask.data.filter((_: number, i: number) => i % mask.channels === 0));
+}
 
 async function load(device: 'webgpu' | 'wasm') {
   const files = new Map<string, { loaded: number; total: number }>();
@@ -33,6 +51,7 @@ async function load(device: 'webgpu' | 'wasm') {
   };
   model = await AutoModel.from_pretrained(MATTE_MODEL, { device, dtype: 'fp32', progress_callback } as any);
   processor = await AutoProcessor.from_pretrained(MATTE_MODEL, { progress_callback } as any);
+  current = device;
 }
 
 self.onmessage = async (e: MessageEvent<Msg>) => {
@@ -40,6 +59,8 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
   try {
     if (m.type === 'load') {
       let device = m.device;
+      // 어댑터가 없으면(GPU 없는 PC·가상 머신) WebGPU 를 쓸 수 없다
+      if (device === 'webgpu' && !(await gpuAvailable())) device = 'wasm';
       try {
         await load(device);
       } catch (err) {
@@ -52,11 +73,16 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
       return;
     }
     if (m.type === 'frame') {
-      const image = new RawImage(m.rgb, m.width, m.height, 3);
-      const { pixel_values } = await processor(image);
-      const { output } = await model({ input: pixel_values });
-      const mask = await RawImage.fromTensor(output[0].mul(255).to('uint8')).resize(m.width, m.height);
-      const data = new Uint8Array(mask.data.length === m.width * m.height ? mask.data : mask.data.filter((_: number, i: number) => i % mask.channels === 0));
+      let data: Uint8Array;
+      try {
+        data = await infer(m.rgb, m.width, m.height);
+      } catch (err) {
+        // GPU 추론 실패 → CPU 로 다시 불러와 한 번 더
+        if (current !== 'webgpu') throw err;
+        post({ type: 'notice', text: 'GPU 가속에 실패해 CPU 로 계속합니다' });
+        await load('wasm');
+        data = await infer(m.rgb, m.width, m.height);
+      }
       post({ type: 'mask', id: m.id, mask: data }, [data.buffer]);
     }
   } catch (err: any) {

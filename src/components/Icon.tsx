@@ -40,6 +40,13 @@ const P: Record<string, string> = {
   chevL: 'M15 6l-6 6 6 6',
   chevR: 'M9 6l6 6-6 6',
   detach: 'M4 8h10M4 16h16M16 4l4 4-4 4',
+  pointer: 'M5 3l14 8-6 1.5L10 19z',
+  blade: 'M4 20L15 9M13 4l7 7-4 1-4-4zM4 20h6',
+  cutLeft: 'M12 3v18M4 8l4 4-4 4M15 6h5v12h-5',
+  cutRight: 'M12 3v18M20 8l-4 4 4 4M4 6h5v12H4',
+  markIn: 'M6 4v16M6 4h6M6 20h6M10 12h10',
+  markOut: 'M18 4v16M18 4h-6M18 20h-6M4 12h10',
+  rangeCut: 'M4 4v16M20 4v16M8 9l8 6M16 9l-8 6',
   transition: 'M3 5h9v14H3zM12 5l9 0v14h-9M12 5l-3 14',
 };
 

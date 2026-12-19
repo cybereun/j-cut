@@ -126,8 +126,9 @@ async function filmstrip(file, duration, count = 40, height = 54) {
 
 // 10ms 단위 RMS 음량(dB) — 파형 표시 + 무음 검출 공용
 async function audioLevels(file) {
-  const RATE = 8000;
-  const WIN = 80; // 10ms
+  // 16kHz: 'ㅅ·ㅊ' 같은 높은 자음(4~8kHz)까지 음량에 포함
+  const RATE = 16000;
+  const WIN = 160; // 10ms
   const levels = [];
   let carry = Buffer.alloc(0);
   let acc = 0;

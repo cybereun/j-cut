@@ -15,21 +15,28 @@ export interface SilenceOptions {
 }
 
 export const DEFAULT_SILENCE: SilenceOptions = {
-  thresholdDb: -38,
+  thresholdDb: -45,
   minSilence: 0.5,
-  padding: 0.12,
+  padding: 0.2,
   minSound: 0.08,
 };
 
-/** 자동 임계값: 음량 분포의 하위(배경 소음)와 상위(말소리) 사이 */
+/**
+ * 자동 임계값: 배경 소음 바닥(하위 5%) 바로 위에 둔다.
+ * 말소리와 소음의 중간에 두면 작게 말한 음절·말끝이 잘리므로, 소음 바닥 + 최대 12dB 로 제한하고
+ * 말소리 크기(상위 5%)보다 최소 20dB 아래가 되게 한다.
+ */
 export function suggestThreshold(levels: ArrayLike<number>): number {
-  const arr = Array.from(levels).filter((v) => v > -99).sort((a, b) => a - b);
+  const arr = Array.from(levels, (v) => Math.max(-100, v)).sort((a, b) => a - b);
   if (arr.length < 10) return DEFAULT_SILENCE.thresholdDb;
   const q = (f: number) => arr[Math.min(arr.length - 1, Math.floor(arr.length * f))];
-  const noise = q(0.1);
-  const speech = q(0.9);
-  const t = noise + (speech - noise) * 0.35;
-  return Math.round(Math.max(-60, Math.min(-15, t)));
+  const noise = q(0.05);
+  const speech = q(0.95);
+  const gap = speech - noise;
+  // 소음과 말소리 차이가 작으면 (무음이 거의 없는 영상) 거의 자르지 않는다
+  let t = gap < 15 ? noise - 1 : noise + Math.min(12, gap * 0.3);
+  t = Math.min(t, speech - 20);
+  return Math.round(Math.max(-65, Math.min(-20, t)));
 }
 
 /** 무음 구간 [시작, 끝] (초) 목록 */
@@ -37,7 +44,13 @@ export function detectSilences(levels: ArrayLike<number>, opt: SilenceOptions, s
   const n = levels.length;
   if (!n) return [];
   const loud = new Uint8Array(n);
-  for (let i = 0; i < n; i++) loud[i] = levels[i] > opt.thresholdDb ? 1 : 0;
+  // 50ms 이동 최대값으로 판단: 단어 사이 아주 짧은 순간 음량 저하를 무음으로 보지 않는다
+  const R = 2;
+  for (let i = 0; i < n; i++) {
+    let mx = -Infinity;
+    for (let k = Math.max(0, i - R); k <= Math.min(n - 1, i + R); k++) if (levels[k] > mx) mx = levels[k];
+    loud[i] = mx > opt.thresholdDb ? 1 : 0;
+  }
 
   // 짧은 소리 섬 제거
   const minSoundN = Math.round(opt.minSound / step);

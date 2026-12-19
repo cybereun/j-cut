@@ -6,7 +6,7 @@ import { clipEnd, getMedia, moveClip, projectDuration, snapPoints, snapTime, tri
 import { LEVEL_STEP } from '../core/silence';
 import { formatTime, clamp } from '../util';
 import { Icon } from './Icon';
-import { deleteSelected, detachSelectedAudio, splitAtPlayhead, duplicateSelected } from '../actions';
+import { deleteSelected, detachSelectedAudio, splitAtPlayhead, duplicateSelected, deleteSide, setMark, cutMarkedRange, bladeAt } from '../actions';
 
 const HEADER = 150;
 const RULER = 28;
@@ -192,6 +192,10 @@ export function Timeline() {
   const pps = useStore((s) => s.pps);
   const selectedId = useStore((s) => s.selectedId);
   const snap = useStore((s) => s.snap);
+  const tool = useStore((s) => s.tool);
+  const markIn = useStore((s) => s.markIn);
+  const markOut = useStore((s) => s.markOut);
+  const [bladeT, setBladeT] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollLeft, setScrollLeft] = useStateRef(0);
   const [viewW, setViewW] = useState(800);
@@ -238,9 +242,19 @@ export function Timeline() {
     return null;
   };
 
+  // 블레이드 위치: 스냅 켜져 있으면 플레이헤드·클립 경계에 붙는다
+  const bladeTime = (clientX: number) => {
+    const t = xToTime(clientX);
+    return snap ? snapTime(t, [...snapPoints(project), st().time], SNAP_PX / pps) : t;
+  };
+
   const onClipDown = (e: React.PointerEvent, mode: DragState['mode'], c: Clip) => {
     e.stopPropagation();
     if (e.button !== 0) return;
+    if (st().tool === 'blade') {
+      bladeAt(c.id, bladeTime(e.clientX));
+      return;
+    }
     const tr = project.tracks.find((t) => t.id === c.trackId);
     st().set({ selectedId: c.id });
     if (tr?.locked) return;
@@ -357,9 +371,33 @@ export function Timeline() {
     <div className="timeline" style={{ height }}>
       <div className="tl-resizer" onPointerDown={onResize} title="드래그하여 타임라인 높이 조절" />
       <div className="tl-toolbar">
-        <button className="icon" title="분할 (S / Ctrl+B)" onClick={splitAtPlayhead}>
-          <Icon name="split" />
+        <button className={'tool' + (tool === 'select' ? ' on' : '')} title="선택 도구 (V)" onClick={() => st().set({ tool: 'select' })}>
+          <Icon name="pointer" size={15} />
         </button>
+        <button className={'tool' + (tool === 'blade' ? ' on' : '')} data-tool="blade" title="자르기 도구 (B): 클립을 클릭한 위치에서 자릅니다" onClick={() => st().set({ tool: tool === 'blade' ? 'select' : 'blade' })}>
+          <Icon name="blade" size={15} /> 자르기
+        </button>
+        <div className="sep" />
+        <button className="tool" title="플레이헤드 위치에서 분할 (S / Ctrl+B)" onClick={splitAtPlayhead}>
+          <Icon name="split" size={15} /> 분할
+        </button>
+        <button className="tool" data-act="del-left" title="플레이헤드 왼쪽 삭제 후 당기기 (Q)" onClick={() => deleteSide('left')}>
+          <Icon name="cutLeft" size={15} /> 왼쪽 삭제
+        </button>
+        <button className="tool" data-act="del-right" title="플레이헤드 오른쪽 삭제 후 당기기 (W)" onClick={() => deleteSide('right')}>
+          <Icon name="cutRight" size={15} /> 오른쪽 삭제
+        </button>
+        <div className="sep" />
+        <button className={'tool' + (markIn !== null ? ' on' : '')} title="구간 시작 표시 (I)" onClick={() => setMark('in')}>
+          <Icon name="markIn" size={15} /> 시작
+        </button>
+        <button className={'tool' + (markOut !== null ? ' on' : '')} title="구간 끝 표시 (O)" onClick={() => setMark('out')}>
+          <Icon name="markOut" size={15} /> 끝
+        </button>
+        <button className="tool" data-act="cut-range" title="표시한 구간을 모든 트랙에서 잘라내고 당기기 (X)" disabled={markIn === null || markOut === null} onClick={cutMarkedRange}>
+          <Icon name="rangeCut" size={15} /> 구간 삭제
+        </button>
+        <div className="sep" />
         <button className="icon" title="삭제 (Delete)" onClick={() => deleteSelected(false)} disabled={!selectedId}>
           <Icon name="trash" />
         </button>
@@ -395,8 +433,10 @@ export function Timeline() {
         </button>
       </div>
       <div
-        className="tl-scroll"
+        className={'tl-scroll' + (tool === 'blade' ? ' blade' : '')}
         ref={scrollRef}
+        onPointerMove={(e) => tool === 'blade' && setBladeT(bladeTime(e.clientX))}
+        onPointerLeave={() => setBladeT(null)}
         onScroll={(e) => setScrollLeft((e.target as HTMLElement).scrollLeft)}
         onWheel={onWheel}
         onDragOver={(e) => e.dataTransfer.types.includes('application/x-jcut-media') && e.preventDefault()}
@@ -457,6 +497,12 @@ export function Timeline() {
               </div>
             );
           })}
+          {markIn !== null && markOut !== null && (
+            <div className="range-mark" style={{ left: HEADER + markIn * pps, width: Math.max(1, (markOut - markIn) * pps), height: totalH + RULER }} />
+          )}
+          {markIn !== null && <div className="mark-line in" style={{ left: HEADER + markIn * pps, height: totalH + RULER }} />}
+          {markOut !== null && <div className="mark-line out" style={{ left: HEADER + markOut * pps, height: totalH + RULER }} />}
+          {tool === 'blade' && bladeT !== null && <div className="blade-line" style={{ left: HEADER + bladeT * pps, height: totalH + RULER }} />}
           <Playhead pps={pps} height={totalH + RULER} />
         </div>
       </div>

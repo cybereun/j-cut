@@ -326,7 +326,9 @@ function ProjectPanel() {
       <Section title="단축키">
         <div className="shortcuts">
           <div><kbd>Space</kbd> 재생/일시정지</div>
-          <div><kbd>S</kbd> 분할</div>
+          <div><kbd>S</kbd> 분할 · <kbd>B</kbd> 자르기 도구 · <kbd>V</kbd> 선택</div>
+          <div><kbd>Q</kbd> 왼쪽 삭제 · <kbd>W</kbd> 오른쪽 삭제</div>
+          <div><kbd>I</kbd>/<kbd>O</kbd> 구간 시작/끝 · <kbd>X</kbd> 구간 삭제</div>
           <div><kbd>Del</kbd> 삭제 · <kbd>Shift+Del</kbd> 당겨서 삭제</div>
           <div><kbd>Ctrl+Z</kbd> 실행 취소 · <kbd>Ctrl+Y</kbd> 다시 실행</div>
           <div><kbd>Ctrl+D</kbd> 복제</div>

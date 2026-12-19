@@ -247,3 +247,15 @@ kbd { background: var(--bg4); border-radius: 3px; padding: 0 4px; font-family: i
 .tr-item .tr-thumb { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 4px; display: block; }
 .tr-item span { text-align: center; }
 .denoise-chips .chip { font-size: 11.5px; }
+
+/* ── 자르기 도구 ── */
+.tl-toolbar { overflow-x: auto; overflow-y: hidden; }
+.tl-toolbar::-webkit-scrollbar { height: 0; }
+.tl-toolbar button.tool { display: inline-flex; align-items: center; gap: 4px; background: transparent; padding: 4px 7px; font-size: 12px; white-space: nowrap; flex: none; }
+.tl-toolbar button.tool:hover:not(:disabled) { background: var(--bg4); }
+.tl-toolbar button.tool.on { color: var(--accent); background: rgba(31, 209, 193, 0.12); }
+.tl-toolbar .icon, .tl-toolbar .zoom, .tl-toolbar .text-btn { flex: none; }
+.tl-scroll.blade .track-lane, .tl-scroll.blade .clip { cursor: crosshair; }
+.blade-line { position: absolute; top: 0; width: 0; border-left: 1px dashed #ff5a5a; z-index: 6; pointer-events: none; }
+.range-mark { position: absolute; top: 0; background: rgba(255, 90, 90, 0.16); z-index: 5; pointer-events: none; }
+.mark-line { position: absolute; top: 0; width: 2px; margin-left: -1px; background: #ff5a5a; z-index: 6; pointer-events: none; }

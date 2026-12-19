@@ -45,6 +45,11 @@ interface State {
   silencePreview: SilencePreview | null;
   exportOpen: boolean;
   fonts: string[];
+  /** 타임라인 도구: 선택 / 자르기(블레이드) */
+  tool: 'select' | 'blade';
+  /** 구간 잘라내기 시작·끝 표시 */
+  markIn: number | null;
+  markOut: number | null;
 
   commit: (fn: (p: Project) => Project) => void;
   beginLive: () => void;
@@ -80,6 +85,9 @@ export const useStore = create<State>((set, get) => ({
   silencePreview: null,
   exportOpen: false,
   fonts: [],
+  tool: 'select',
+  markIn: null,
+  markOut: null,
 
   commit: (fn) => {
     const { project, past } = get();
