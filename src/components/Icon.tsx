@@ -36,11 +36,14 @@ const P: Record<string, string> = {
   close: 'M6 6l12 12M18 6L6 18',
   check: 'M5 12l5 5 9-10',
   new: 'M6 3h9l4 4v14H6zM14 3v5h5M12 11v6M9 14h6',
+  diamond: 'M12 3l8 9-8 9-8-9z',
+  chevL: 'M15 6l-6 6 6 6',
+  chevR: 'M9 6l6 6-6 6',
   detach: 'M4 8h10M4 16h16M16 4l4 4-4 4',
 };
 
 export function Icon({ name, size = 18 }: { name: string; size?: number }) {
-  const fill = ['play', 'pause', 'skipBack', 'skipFwd', 'stepBack', 'stepFwd', 'sparkle'].includes(name);
+  const fill = ['play', 'pause', 'skipBack', 'skipFwd', 'stepBack', 'stepFwd', 'sparkle', 'diamond'].includes(name);
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill={fill ? 'currentColor' : 'none'} stroke={fill ? 'none' : 'currentColor'} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
       <path d={P[name] || ''} />

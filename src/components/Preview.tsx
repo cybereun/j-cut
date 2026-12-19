@@ -4,6 +4,7 @@ import { PreviewEngine } from '../preview/engine';
 import { clipEnd, projectDuration, ASPECT_PRESETS } from '../core/timeline';
 import { isIdentity, svgFilterPrimitives } from '../core/effects';
 import { formatTime } from '../util';
+import { patchTransformAt, transformAt } from '../core/keyframes';
 import { Icon } from './Icon';
 
 export const engine = { current: null as PreviewEngine | null };
@@ -119,7 +120,7 @@ export function Preview() {
   }, []);
 
   // 캔버스에서 선택 클립 드래그 이동
-  const drag = useRef<{ x: number; y: number; ox: number; oy: number; id: string } | null>(null);
+  const drag = useRef<{ x: number; y: number; ox: number; oy: number; id: string; local: number } | null>(null);
   const onPointerDown = (e: React.PointerEvent) => {
     const s = st();
     const t = s.time;
@@ -145,7 +146,8 @@ export function Preview() {
     if (!target) return;
     s.set({ selectedId: target.id });
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, y: e.clientY, ox: target.transform.x, oy: target.transform.y, id: target.id };
+    const tr0 = transformAt(target, t - target.start);
+    drag.current = { x: e.clientX, y: e.clientY, ox: tr0.x, oy: tr0.y, id: target.id, local: t - target.start };
     s.beginLive();
   };
   const onPointerMove = (e: React.PointerEvent) => {
@@ -160,7 +162,7 @@ export function Preview() {
     if (Math.abs(ny) < p.height * 0.012) ny = 0;
     st().live((base) => ({
       ...base,
-      clips: base.clips.map((c) => (c.id === d.id ? { ...c, transform: { ...c.transform, x: Math.round(nx), y: Math.round(ny) } } : c)),
+      clips: base.clips.map((c) => (c.id === d.id ? patchTransformAt(c, d.local, { x: Math.round(nx), y: Math.round(ny) }, 0.5 / p.fps) : c)),
     }));
   };
   const onPointerUp = () => {
@@ -238,7 +240,8 @@ export function Preview() {
   );
 }
 
-function hitBox(c: import('../core/types').Clip, p: import('../core/types').Project) {
+function hitBox(c0: import('../core/types').Clip, p: import('../core/types').Project) {
+  const c = { ...c0, transform: transformAt(c0, st().time - c0.start) };
   if (c.type === 'text') {
     const fs = (c.style?.fontSize || 60) * c.transform.scale;
     const w = p.width * (c.style?.maxWidth || 0.9) * 0.6;
@@ -255,9 +258,10 @@ function hitBox(c: import('../core/types').Clip, p: import('../core/types').Proj
 function drawSelection(ctx: CanvasRenderingContext2D, c: import('../core/types').Clip, p: import('../core/types').Project, k: number) {
   const r = hitBox(c, p);
   if (!r.w) return;
+  const tr = transformAt(c, st().time - c.start);
   ctx.save();
   ctx.translate((r.x + r.w / 2) * k, (r.y + r.h / 2) * k);
-  ctx.rotate((c.transform.rotation * Math.PI) / 180);
+  ctx.rotate((tr.rotation * Math.PI) / 180);
   ctx.strokeStyle = 'rgba(31, 209, 193, 0.9)';
   ctx.lineWidth = 2;
   ctx.setLineDash([6, 4]);

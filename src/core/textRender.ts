@@ -1,5 +1,6 @@
 // 텍스트/자막 렌더러 — 프리뷰와 내보내기(PNG)가 같은 코드를 사용한다 (WYSIWYG)
 import { Clip, DEFAULT_TEXT_STYLE, TextStyle } from './types';
+import { hasKeyframes, transformAt } from './keyframes';
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -96,7 +97,7 @@ function hexToRgba(hex: string, a: number) {
  */
 export function drawText(ctx: Ctx, clip: Clip, W: number, H: number, k: number, local: number) {
   const st = { ...DEFAULT_TEXT_STYLE, ...clip.style };
-  const tr = clip.transform;
+  const tr = transformAt(clip, local);
   const a = animState(clip, local);
   const alpha = tr.opacity * a.alpha;
   if (alpha <= 0.001) return;
@@ -166,6 +167,12 @@ export function drawText(ctx: Ctx, clip: Clip, W: number, H: number, k: number, 
 export function textFrameTimes(clip: Clip, rate = 24): Array<{ t: number; dur: number }> {
   const d = clip.duration;
   const st = clip.style || DEFAULT_TEXT_STYLE;
+  if (hasKeyframes(clip)) {
+    // 키프레임 애니메이션: 클립 전체를 촘촘히 샘플링
+    const out: Array<{ t: number; dur: number }> = [];
+    for (let t = 0; t < d - 1e-6; t += 1 / rate) out.push({ t, dur: Math.min(1 / rate, d - t) });
+    return out;
+  }
   const ain = st.animation === 'none' ? 0 : animationIn(clip);
   const fo = st.animation === 'none' ? 0 : Math.min(clip.fadeOut, d / 2);
   const step = 1 / rate;

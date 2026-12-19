@@ -91,3 +91,42 @@ describe('render', () => {
     expect(Math.abs(size / 4 / 16000 - dur)).toBeLessThan(0.1);
   });
 });
+
+describe('keyframe render', () => {
+  it('animates position, scale, rotation and opacity in export', async () => {
+    const img = await mkMedia(IMG, 'logo');
+    let p = createProject(1280, 720, 30);
+    p = { ...p, media: [img] };
+    const r = addMediaClip(p, img);
+    const tf = (x: number, scale: number, rotation: number, opacity: number) => ({ x, y: 0, scale, rotation, opacity });
+    p = {
+      ...r.project,
+      clips: r.project.clips.map((c) => ({
+        ...c,
+        duration: 2,
+        keyframes: [
+          { id: 'a', t: 0, transform: tf(-400, 0.2, 0, 1), easing: 'linear' as const },
+          { id: 'b', t: 2, transform: tf(400, 0.3, 90, 0.4), easing: 'linear' as const },
+        ],
+      })),
+    };
+    const out = path.join(TMP, 'kf.mp4');
+    const plan = buildExportPlan(p, { width: 1280, height: 720, fps: 30, quality: 'high', encoder: 'libx264', format: 'mp4', output: out });
+    await ff.runExport(plan, path.join(TMP, 'kfjob'), () => {});
+    const { ffmpeg } = ff.paths();
+    const px = async (t: number, x: number, y: number) =>
+      [...(await ff.run(ffmpeg, ['-v', 'error', '-ss', String(t), '-i', out, '-frames:v', '1', '-vf', `format=rgb24,crop=1:1:${x}:${y}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])).stdout];
+    // t=0: 중심 (240,360), 크기 144px
+    expect((await px(0, 240, 360))[0]).toBeGreaterThan(200);
+    expect((await px(0, 640, 360))[0]).toBeLessThan(40);
+    // t=1: 중심 (640,360), 불투명도 0.7
+    const mid = await px(1, 640, 360);
+    expect(mid[0]).toBeGreaterThan(140);
+    expect(mid[0]).toBeLessThan(215);
+    expect((await px(1, 240, 360))[0]).toBeLessThan(40);
+    // t=1: 45도 회전 → 꼭짓점 방향(대각선) 바깥은 비어 있고, 위쪽(회전된 꼭짓점)은 채워짐
+    // 크기 0.25 → 한 변 180px, 45도 회전 시 위 꼭짓점까지 약 127px
+    expect((await px(1, 640, 360 - 110))[0]).toBeGreaterThan(100);
+    expect((await px(1, 640 + 85, 360 - 85))[0]).toBeLessThan(40);
+  });
+});

@@ -59,6 +59,33 @@ fs.mkdirSync(OUT, { recursive: true });
   await win.keyboard.press('s');
   p = await S();
   assert.ok(p.clips.length >= 5, '분할');
+  await win.evaluate(() => window.__jcut.store.getState().set({ selectedId: null }));
+
+  // 5-1. 키프레임: 첫 영상 클립 선택 → 0초에 키프레임 추가 → 0.8초에서 X 값 변경 → 화면 드래그
+  await win.evaluate(() => { const s = window.__jcut.store.getState(); const c = s.project.clips.filter((x) => x.type === 'media').sort((a, b) => a.start - b.start)[0]; s.set({ selectedId: c.id, time: c.start, leftTab: 'media' }); });
+  await win.waitForTimeout(200);
+  await win.click('.kf-toggle');
+  await win.evaluate(() => window.__jcut.store.getState().set({ time: 0.8 }));
+  await win.waitForTimeout(200);
+  const xInput = win.locator('.ctl', { hasText: 'X 위치' }).locator('input.num');
+  await xInput.click();
+  await xInput.fill('300');
+  await xInput.press('Enter');
+  let kc = await win.evaluate(() => { const s = window.__jcut.store.getState(); return s.project.clips.find((c) => c.id === s.selectedId).keyframes; });
+  assert.strictEqual(kc.length, 2, '키프레임 2개');
+  assert.strictEqual(kc[1].transform.x, 300, '0.8초 키프레임 X=300');
+  await win.evaluate(() => window.__jcut.store.getState().set({ time: 0.4 }));
+  await win.waitForTimeout(300);
+  const cb = await win.locator('.preview-stage canvas').boundingBox();
+  await win.mouse.move(cb.x + cb.width / 2, cb.y + cb.height / 2);
+  await win.mouse.down();
+  await win.mouse.move(cb.x + cb.width / 2, cb.y + cb.height / 2 + 40, { steps: 4 });
+  await win.mouse.up();
+  kc = await win.evaluate(() => { const s = window.__jcut.store.getState(); return s.project.clips.find((c) => c.id === s.selectedId).keyframes; });
+  assert.strictEqual(kc.length, 3, '화면 드래그로 0.4초 키프레임 추가');
+  assert.ok(kc[1].transform.y > 20, '드래그한 Y 반영');
+  assert.strictEqual(await win.locator('.clip .kf').count(), 3, '타임라인 키프레임 표시');
+  await win.screenshot({ path: path.join(OUT, '02b-keyframes.png') });
 
   // 6. 재생
   await win.evaluate(() => window.__jcut.store.getState().set({ time: 0, playing: true }));

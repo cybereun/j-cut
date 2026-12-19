@@ -5,6 +5,7 @@ import { clipEnd, getMedia } from '../core/timeline';
 import { isIdentity } from '../core/effects';
 import { drawText } from '../core/textRender';
 import { layoutClip } from '../core/exportGraph';
+import { transformAt } from '../core/keyframes';
 
 interface El {
   el: HTMLVideoElement;
@@ -179,15 +180,16 @@ export class PreviewEngine {
         if (e && e.el.readyState >= 2) src = e.el;
       }
       if (!src) continue;
-      let alpha = c.transform.opacity;
+      const xf = transformAt(c, local);
+      let alpha = xf.opacity;
       if (c.fadeIn > 0 && local < c.fadeIn) alpha *= local / c.fadeIn;
       if (c.fadeOut > 0 && local > c.duration - c.fadeOut) alpha *= Math.max(0, (c.duration - local) / c.fadeOut);
       if (alpha <= 0.001) continue;
-      const lay = layoutClip(m, c, p.width, p.height);
+      const lay = layoutClip(m, { ...c, transform: xf }, p.width, p.height);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.translate((p.width / 2 + c.transform.x) * k, (p.height / 2 + c.transform.y) * k);
-      ctx.rotate((c.transform.rotation * Math.PI) / 180);
+      ctx.translate((p.width / 2 + xf.x) * k, (p.height / 2 + xf.y) * k);
+      ctx.rotate((xf.rotation * Math.PI) / 180);
       const w = lay.w * k;
       const h = lay.h * k;
       if (!isIdentity(c.filters)) ctx.filter = `url(#jf-${c.id})`;

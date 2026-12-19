@@ -206,3 +206,58 @@ describe('subtitles', () => {
     expect(subs[0].duration).toBeCloseTo(2);
   });
 });
+
+import { addKeyframe, ffmpegKfExpr, patchTransformAt, transformAt, ease } from '../src/core/keyframes';
+import { Keyframe, Project } from '../src/core/types';
+describe('keyframes', () => {
+  const kf = (t: number, x: number, easing: Keyframe['easing'] = 'linear'): Keyframe => ({ id: 'k' + t, t, easing, transform: { x, y: 0, scale: 1, rotation: 0, opacity: 1 } });
+  const withKf = () => {
+    const { p, clip } = base();
+    return { p: { ...p, clips: [{ ...clip, keyframes: [kf(0, 0), kf(4, 400, 'ease'), kf(8, 0)] }] }, id: clip.id };
+  };
+  it('interpolates with easing and clamps outside', () => {
+    const { p } = withKf();
+    const c = p.clips[0];
+    expect(transformAt(c, 2).x).toBeCloseTo(200);
+    expect(transformAt(c, 6).x).toBeCloseTo(400 - 400 * ease('ease', 0.5));
+    expect(transformAt(c, -1).x).toBe(0);
+    expect(transformAt(c, 9).x).toBe(0);
+  });
+  it('editing a value creates or updates a keyframe at the playhead', () => {
+    const { p } = withKf();
+    let c = patchTransformAt(p.clips[0], 2, { x: 50 });
+    expect(c.keyframes!.length).toBe(4);
+    expect(transformAt(c, 2).x).toBe(50);
+    c = patchTransformAt(c, 2.001, { x: 70 }, 0.02);
+    expect(c.keyframes!.length).toBe(4);
+    expect(transformAt(c, 2).x).toBe(70);
+    const plain = patchTransformAt({ ...c, keyframes: undefined }, 2, { x: 9 });
+    expect(plain.transform.x).toBe(9);
+    expect(addKeyframe(c, 2, 0.02)).toBe(c);
+  });
+  it('keeps animation in place after split, trim, speed change and silence cut', () => {
+    const { p, id } = withKf();
+    const at = (pp: Project, abs: number) => {
+      const c = pp.clips.find((x) => abs >= x.start && abs < x.start + x.duration)!;
+      return transformAt(c, abs - c.start).x;
+    };
+    const s = splitClip(p, id, 3);
+    for (const t of [1, 3.5, 5, 7]) expect(at(s, t)).toBeCloseTo(at(p, t));
+    const tr = trimClip(p, id, 'left', 1.5);
+    expect(at(tr, 2)).toBeCloseTo(at(p, 2));
+    const sp = setClipSpeed(p, id, 2);
+    expect(at(sp, 1)).toBeCloseTo(at(p, 2));
+    const sil = applySilenceRemoval(p, id, [[1, 2]]);
+    expect(at(sil, 1.5)).toBeCloseTo(at(p, 2.5));
+  });
+  it('ffmpeg expression matches the preview math', () => {
+    const kfs = [kf(0.5, -100, 'easeIn'), kf(2, 300, 'easeOut'), kf(3, 0, 'ease'), kf(4, 50, 'hold'), kf(5, -20)];
+    const e = ffmpegKfExpr(kfs, 'x', 'T');
+    const js = e.replace(/if\(/g, 'IF(').replace(/lt\(/g, 'LT(');
+    const fn = new Function('T', 'IF', 'LT', `return ${js};`);
+    const IF = (a: any, b: number, c: number) => (a ? b : c);
+    const LT = (a: number, b: number) => a < b;
+    const c = { ...base().clip, keyframes: kfs };
+    for (let t = 0; t <= 6; t += 0.13) expect(fn(t, IF, LT)).toBeCloseTo(transformAt(c, t).x, 6);
+  });
+});

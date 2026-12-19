@@ -9,6 +9,7 @@
 import { ffmpegFilters } from './effects';
 import { Clip, MediaItem, Project, Track } from './types';
 import { clipEnd, getMedia, projectDuration } from './timeline';
+import { animates, escapeExpr, ffmpegKfExpr, hasKeyframes } from './keyframes';
 
 export type ExportFormat = 'mp4' | 'mp3' | 'wav' | 'pcm';
 export type Quality = 'high' | 'medium' | 'low';
@@ -207,23 +208,26 @@ export function buildExportPlan(p: Project, opt: ExportOptions, textAssets: Text
           const a = c.in - inst.seek;
           chain.push(`trim=start=${r(a)}:end=${r(a + c.duration * c.speed)}`, `setpts=(PTS-STARTPTS)/${r(c.speed)}`);
         }
-        chain.push(`fps=${FPS}`, `scale=${lay.w}:${lay.h}:flags=bicubic`, 'setsar=1', 'format=rgba');
         const fx = ffmpegFilters(c.filters, k);
-        if (fx) chain.push(fx);
-        if (c.transform.opacity < 0.999) chain.push(`colorchannelmixer=aa=${r(c.transform.opacity, 4)}`);
-        if (Math.abs(c.transform.rotation) > 0.01) {
-          const ang = r((c.transform.rotation * Math.PI) / 180);
-          chain.push(`rotate=${ang}:ow=${Math.round(lay.rw)}:oh=${Math.round(lay.rh)}:c=none`);
+        const kf = hasKeyframes(c);
+        if (!kf) {
+          chain.push(`fps=${FPS}`, `scale=${lay.w}:${lay.h}:flags=bicubic`, 'setsar=1', 'format=rgba');
+          if (fx) chain.push(fx);
+          if (c.transform.opacity < 0.999) chain.push(`colorchannelmixer=aa=${r(c.transform.opacity, 4)}`);
+          if (Math.abs(c.transform.rotation) > 0.01) {
+            const ang = r((c.transform.rotation * Math.PI) / 180);
+            chain.push(`rotate=${ang}:ow=${Math.round(lay.rw)}:oh=${Math.round(lay.rh)}:c=none`);
+          }
+          chain.push('format=yuva420p');
+        } else {
+          chain.push(...keyframedChain(c, m, W, H, FPS, k, fx));
         }
-        chain.push('format=yuva420p');
-        if (c.fadeIn > 0) chain.push(`fade=t=in:st=0:d=${r(c.fadeIn)}:alpha=1`);
-        if (c.fadeOut > 0) chain.push(`fade=t=out:st=${r(Math.max(0, c.duration - c.fadeOut))}:d=${r(c.fadeOut)}:alpha=1`);
         const cl = L('c');
         const bg = L('bg');
         const seg = L('seg');
         segGraph.push(`[${src}]${chain.join(',')}[${cl}]`);
         segGraph.push(`color=c=black@0.0:s=${W}x${H}:r=${FPS}:d=${r(c.duration)},format=yuva420p[${bg}]`);
-        segGraph.push(`[${bg}][${cl}]overlay=x=${lay.x}:y=${lay.y}:format=auto,setsar=1,format=yuva420p[${seg}]`);
+        segGraph.push(`[${bg}][${cl}]overlay=x=${kf ? 0 : lay.x}:y=${kf ? 0 : lay.y}:format=auto,setsar=1,format=yuva420p[${seg}]`);
         segs.push(seg);
         cursor = clipEnd(c);
       }
@@ -328,4 +332,38 @@ export function buildExportPlan(p: Project, opt: ExportOptions, textAssets: Text
     args.push('-map', '[aout]', '-ac', '1', '-ar', '16000', '-f', 'f32le', '-c:a', 'pcm_f32le', '{{TMP}}/audio.f32');
   }
   return { args, files, duration: total };
+}
+
+/**
+ * 키프레임 클립: 캔버스 크기로 늘린 뒤(투명 1px 테두리) perspective 필터로
+ * 네 꼭짓점을 매 프레임 계산된 위치(이동·크기·회전)로 보낸다. 불투명도 애니메이션은 geq 로 알파에 곱한다.
+ */
+function keyframedChain(c: Clip, m: MediaItem, W: number, H: number, FPS: number, k: number, fx: string): string[] {
+  const kfs = c.keyframes!;
+  const fit = Math.min(W / m.width, H / m.height);
+  const hw = (m.width * fit) / 2;
+  const hh = (m.height * fit) / 2;
+  const T = `(in/${FPS})`;
+  const X = `(${W / 2 + 1}+${ffmpegKfExpr(kfs, 'x', T, (v) => v * k)})`;
+  const Y = `(${H / 2 + 1}+${ffmpegKfExpr(kfs, 'y', T, (v) => v * k)})`;
+  const S = `(${ffmpegKfExpr(kfs, 'scale', T)})`;
+  const A = `(${ffmpegKfExpr(kfs, 'rotation', T, (v) => (v * Math.PI) / 180)})`;
+  const corner = (sx: number, sy: number) => {
+    const dx = `${sx * hw}*${S}`;
+    const dy = `${sy * hh}*${S}`;
+    return [`${X}+(${dx})*cos(${A})-(${dy})*sin(${A})`, `${Y}+(${dx})*sin(${A})+(${dy})*cos(${A})`];
+  };
+  const pts = [corner(-1, -1), corner(1, -1), corner(-1, 1), corner(1, 1)];
+  const persp = pts.map(([x, y], i) => `x${i}=${escapeExpr(x)}:y${i}=${escapeExpr(y)}`).join(':');
+  const chain = [`fps=${FPS}`, `scale=${W}:${H}:flags=bicubic`, 'setsar=1', 'format=rgba'];
+  if (fx) chain.push(fx);
+  const opAnim = animates(c, 'opacity');
+  const op0 = kfs[0].transform.opacity;
+  if (!opAnim && op0 < 0.999) chain.push(`colorchannelmixer=aa=${r(op0, 4)}`);
+  chain.push(`pad=${W + 2}:${H + 2}:1:1:color=black@0`, `perspective=${persp}:sense=destination:eval=frame:interpolation=linear`, `crop=${W}:${H}:1:1`, 'format=yuva420p');
+  if (opAnim) {
+    const o = escapeExpr(ffmpegKfExpr(kfs, 'opacity', 'T'));
+    chain.push(`geq=lum=lum(X\\,Y):cb=cb(X\\,Y):cr=cr(X\\,Y):a=alpha(X\\,Y)*(${o})`);
+  }
+  return chain;
 }

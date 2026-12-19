@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
 import { st, useStore } from '../store/store';
-import { Clip, DEFAULT_FILTERS, DEFAULT_TRANSFORM, Filters, Project, TextStyle, Transform } from '../core/types';
+import { Clip, DEFAULT_FILTERS, DEFAULT_TRANSFORM, Easing, Filters, Project, TextStyle, Transform } from '../core/types';
+import { EASINGS, addKeyframe, clearKeyframes, hasKeyframes, keyframeNear, patchTransformAt, removeKeyframe, setKeyframeEasing, sortKfs, transformAt } from '../core/keyframes';
+import { Icon } from './Icon';
 import { getMedia, setClipSpeed, updateClip, ASPECT_PRESETS, clipEnd, trimClip } from '../core/timeline';
 import { FILTER_PRESETS, applyPreset } from '../core/effects';
 import { Color, Section, Slider, TextArea } from './Controls';
@@ -18,28 +20,76 @@ function patchClip(id: string, patch: Partial<Clip> | ((c: Clip) => Partial<Clip
   else st().commit(f);
 }
 
+function KeyframeBar({ c, local, tol }: { c: Clip; local: number; tol: number }) {
+  const kfs = c.keyframes ? sortKfs(c.keyframes) : [];
+  const cur = keyframeNear(c, local, tol);
+  const prev = [...kfs].reverse().find((k) => k.t < local - tol);
+  const next = kfs.find((k) => k.t > local + tol);
+  const inRange = local >= 0 && local <= c.duration;
+  const seek = (t: number) => st().set({ time: c.start + Math.min(Math.max(t, 0), c.duration - 1e-3), playing: false });
+  return (
+    <div className="kf-bar">
+      <button className="icon" title="이전 키프레임" disabled={!prev} onClick={() => prev && seek(prev.t)}>
+        <Icon name="chevL" size={14} />
+      </button>
+      <button
+        className={'kf-toggle' + (cur ? ' on' : '')}
+        title={cur ? '현재 키프레임 삭제' : '현재 위치에 키프레임 추가'}
+        disabled={!inRange}
+        onClick={() => patchClip(c.id, (cc) => (cur ? removeKeyframe(cc, cur.id) : addKeyframe(cc, local, tol)), false)}
+      >
+        <Icon name="diamond" size={13} /> {cur ? '키프레임 삭제' : '키프레임 추가'}
+      </button>
+      <button className="icon" title="다음 키프레임" disabled={!next} onClick={() => next && seek(next.t)}>
+        <Icon name="chevR" size={14} />
+      </button>
+      {cur && kfs[kfs.length - 1]?.id !== cur.id && (
+        <select title="다음 키프레임까지 움직이는 방식" value={cur.easing} onChange={(e) => patchClip(c.id, (cc) => setKeyframeEasing(cc, cur.id, e.target.value as Easing), false)}>
+          {EASINGS.map((e) => (
+            <option key={e.id} value={e.id}>{e.name}</option>
+          ))}
+        </select>
+      )}
+      {kfs.length > 0 && (
+        <button className="text-btn" title="모든 키프레임 삭제 (현재 값 유지)" onClick={() => patchClip(c.id, (cc) => clearKeyframes(cc, local), false)}>
+          모두 삭제
+        </button>
+      )}
+    </div>
+  );
+}
+
 function TransformPanel({ c }: { c: Clip }) {
-  const t = c.transform;
-  const set = (k: keyof Transform) => (v: number, live: boolean) => patchClip(c.id, (cc) => ({ transform: { ...cc.transform, [k]: v } }), live);
+  const time = useStore((s) => s.time);
   const p = useStore((s) => s.project);
+  const local = Math.min(Math.max(time - c.start, 0), c.duration);
+  const tol = 0.5 / p.fps;
+  const t = transformAt(c, local);
+  const hasKf = hasKeyframes(c);
+  const set = (k: keyof Transform) => (v: number, live: boolean) => patchClip(c.id, (cc) => patchTransformAt(cc, local, { [k]: v }, tol), live);
   const m = getMedia(p, c.mediaId);
   const cover = () => {
     if (!m) return;
     const fit = Math.min(p.width / m.width, p.height / m.height);
     const cov = Math.max(p.width / m.width, p.height / m.height);
-    patchClip(c.id, (cc) => ({ transform: { ...cc.transform, scale: Number((cov / fit).toFixed(4)), x: 0, y: 0 } }), false);
+    patchClip(c.id, (cc) => patchTransformAt(cc, local, { scale: Number((cov / fit).toFixed(4)), x: 0, y: 0 }, tol), false);
   };
   return (
-    <Section title="변형" right={<button className="text-btn" onClick={() => patchClip(c.id, { transform: { ...DEFAULT_TRANSFORM } }, false)}>초기화</button>}>
+    <Section
+      title={hasKf ? `변형 · 키프레임 ${c.keyframes!.length}개` : '변형'}
+      right={<button className="text-btn" onClick={() => patchClip(c.id, { transform: { ...DEFAULT_TRANSFORM }, keyframes: undefined }, false)}>초기화</button>}
+    >
+      <KeyframeBar c={c} local={local} tol={tol} />
+      {hasKf && <div className="hint">값을 바꾸면 현재 시간에 키프레임이 자동으로 추가·수정됩니다.</div>}
       <Slider label="X 위치" value={t.x} min={-p.width} max={p.width} step={1} onChange={set('x')} reset={0} format={(v) => String(Math.round(v))} />
       <Slider label="Y 위치" value={t.y} min={-p.height} max={p.height} step={1} onChange={set('y')} reset={0} format={(v) => String(Math.round(v))} />
       <Slider label="크기" value={t.scale} min={0.05} max={4} onChange={set('scale')} reset={1} format={(v) => Math.round(v * 100) + '%'} />
-      <Slider label="회전" value={t.rotation} min={-180} max={180} step={1} onChange={set('rotation')} reset={0} format={(v) => Math.round(v) + '°'} />
+      <Slider label="회전" value={t.rotation} min={-360} max={360} step={1} onChange={set('rotation')} reset={0} format={(v) => Math.round(v) + '°'} />
       <Slider label="불투명도" value={t.opacity} min={0} max={1} onChange={set('opacity')} reset={1} format={(v) => Math.round(v * 100) + '%'} />
       {c.type === 'media' && m?.kind !== 'audio' && (
         <div className="row-btns">
           <button onClick={cover}>화면 채우기</button>
-          <button onClick={() => patchClip(c.id, (cc) => ({ transform: { ...cc.transform, scale: 1, x: 0, y: 0 } }), false)}>화면 맞춤</button>
+          <button onClick={() => patchClip(c.id, (cc) => patchTransformAt(cc, local, { scale: 1, x: 0, y: 0 }, tol), false)}>화면 맞춤</button>
         </div>
       )}
     </Section>

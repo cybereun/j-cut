@@ -10,6 +10,7 @@ import {
   Track,
   TrackKind,
 } from './types';
+import { scaleKeyframes, shiftKeyframes } from './keyframes';
 
 export const MIN_CLIP = 0.05;
 const EPS = 1e-6;
@@ -205,6 +206,7 @@ export function splitClip(p: Project, id: string, t: number): Project {
       duration: c.duration - leftDur,
       in: c.type === 'media' ? c.in + leftDur * c.speed : c.in,
       fadeIn: 0,
+      keyframes: shiftKeyframes(c.keyframes, leftDur),
     };
     return [left, right];
   });
@@ -260,6 +262,7 @@ export function trimClip(p: Project, id: string, edge: 'left' | 'right', newTime
     return updateClip(p, id, {
       start: ns,
       duration: c.duration - delta,
+      keyframes: shiftKeyframes(c.keyframes, delta),
       in: c.type === 'media' ? Math.max(0, c.in + delta * c.speed) : c.in,
     });
   }
@@ -279,7 +282,7 @@ export function setClipSpeed(p: Project, id: string, speed: number): Project {
   const delta = newDur - c.duration;
   const oldEnd = clipEnd(c);
   const clips = p.clips.map((x) => {
-    if (x.id === id) return { ...x, speed, duration: newDur };
+    if (x.id === id) return { ...x, speed, duration: newDur, keyframes: scaleKeyframes(x.keyframes, newDur / x.duration) };
     if (delta > 0 && x.trackId === c.trackId && x.start >= oldEnd - EPS) return { ...x, start: x.start + delta };
     return x;
   });
@@ -365,6 +368,7 @@ export function applySilenceRemoval(p: Project, clipId: string, silences: Array<
       duration: dur,
       fadeIn: i === 0 ? c.fadeIn : 0,
       fadeOut: i === kept.length - 1 ? c.fadeOut : 0,
+      keyframes: shiftKeyframes(c.keyframes, (a - srcStart) / c.speed),
     });
     tl += dur;
   });
@@ -426,7 +430,7 @@ export function detachAudio(p: Project, clipId: string): Project {
     p = addTrack(p, 'audio');
     audioTrack = p.tracks[p.tracks.length - 1];
   }
-  const ac: Clip = { ...c, id: uid('clip'), trackId: audioTrack.id, transform: { ...DEFAULT_TRANSFORM }, filters: { ...DEFAULT_FILTERS } };
+  const ac: Clip = { ...c, id: uid('clip'), trackId: audioTrack.id, transform: { ...DEFAULT_TRANSFORM }, keyframes: undefined, filters: { ...DEFAULT_FILTERS } };
   // 오디오 트랙 클립은 영상 미디어를 참조하지만 오디오만 사용한다
   return { ...p, clips: [...p.clips.map((x) => (x.id === clipId ? { ...x, volume: 0 } : x)), ac] };
 }

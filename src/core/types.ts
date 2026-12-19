@@ -37,6 +37,17 @@ export interface Transform {
   opacity: number; // 0..1
 }
 
+export type Easing = 'linear' | 'ease' | 'easeIn' | 'easeOut' | 'hold';
+
+export interface Keyframe {
+  id: string;
+  /** 클립 시작 기준 시간(초) */
+  t: number;
+  transform: Transform;
+  /** 이 키프레임에서 다음 키프레임까지의 보간 방식 */
+  easing: Easing;
+}
+
 export interface Filters {
   brightness: number; // 1 = 원본
   contrast: number; // 1 = 원본
@@ -83,6 +94,8 @@ export interface Clip {
   fadeIn: number;
   fadeOut: number;
   transform: Transform;
+  /** 변형 키프레임 (있으면 transform 대신 사용) */
+  keyframes?: Keyframe[];
   filters: Filters;
   text?: string;
   style?: TextStyle;

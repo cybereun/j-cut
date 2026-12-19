@@ -144,6 +144,20 @@ function ClipView({ c, p, pps, selected, onDown }: { c: Clip; p: Project; pps: n
           {c.fadeOut > 0 && <polygon points={`${width},0 ${width - c.fadeOut * pps},0 ${width},${h}`} />}
         </svg>
       )}
+      {c.keyframes
+        ?.filter((k) => k.t >= -1e-6 && k.t <= c.duration + 1e-6)
+        .map((k) => (
+          <div
+            key={k.id}
+            className="kf"
+            style={{ left: k.t * pps }}
+            title={`키프레임 ${k.t.toFixed(2)}s`}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              st().set({ time: c.start + Math.min(k.t, c.duration - 1e-3), selectedId: c.id, playing: false });
+            }}
+          />
+        ))}
       <div className="handle l" onPointerDown={(e) => onDown(e, 'left', c)} />
       <div className="handle r" onPointerDown={(e) => onDown(e, 'right', c)} />
     </div>

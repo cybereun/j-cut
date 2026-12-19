@@ -228,3 +228,11 @@ kbd { background: var(--bg4); border-radius: 3px; padding: 0 4px; font-family: i
 .busy-box .pct { color: var(--dim); font-variant-numeric: tabular-nums; }
 .toast { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); background: #2a2f39; border: 1px solid var(--line); padding: 9px 16px; border-radius: 8px; z-index: 300; box-shadow: 0 8px 24px rgba(0,0,0,0.4); max-width: 70vw; }
 .toast.error { background: #3a1c22; border-color: #6a2a35; color: #ffc2c9; }
+
+/* ── 키프레임 ── */
+.kf-bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.kf-toggle { font-size: 12px; padding: 4px 9px; background: var(--bg3); border: 1px solid var(--line); color: var(--dim); }
+.kf-toggle.on { color: #ffcf33; border-color: #ffcf33; background: rgba(255, 207, 51, 0.1); }
+.kf-bar select { font-size: 12px; padding: 3px 4px; }
+.clip .kf { position: absolute; bottom: 2px; width: 10px; height: 10px; margin-left: -5px; background: #ffcf33; border: 1px solid #000; transform: rotate(45deg); z-index: 4; cursor: pointer; }
+.clip .kf.cur { background: #fff; }
