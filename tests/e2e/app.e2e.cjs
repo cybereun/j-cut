@@ -87,6 +87,20 @@ fs.mkdirSync(OUT, { recursive: true });
   assert.strictEqual(await win.locator('.clip .kf').count(), 3, '타임라인 키프레임 표시');
   await win.screenshot({ path: path.join(OUT, '02b-keyframes.png') });
 
+  // 5-1b. 오른쪽 속성 패널: Windows 굵은 스크롤바(17px)에서도 입력칸이 가려지지 않아야 한다
+  await win.addStyleTag({ content: '::-webkit-scrollbar { width: 17px !important; }' });
+  await win.waitForTimeout(200);
+  const clipped = await win.evaluate(() => {
+    const r = document.querySelector('.right');
+    const box = r.getBoundingClientRect();
+    const limit = box.left + r.clientWidth; // 스크롤바를 뺀 내용 영역 오른쪽 끝
+    return [...r.querySelectorAll('input, select, button')]
+      .filter((el) => el.offsetParent && el.getBoundingClientRect().right > limit + 0.5)
+      .map((el) => (el.className || el.tagName) + ':' + Math.round(el.getBoundingClientRect().right - limit));
+  });
+  assert.deepStrictEqual(clipped, [], '스크롤바에 가려진 입력칸 없음');
+  await win.screenshot({ path: path.join(OUT, '02d-inspector-scrollbar.png') });
+
   // 5-2. 목소리 잡음 제거: 칩 클릭 → 미리듣기 처리본 생성 (afftdn, RNNoise)
   for (const mode of ['medium', 'ai']) {
     await win.click(`[data-denoise="${mode}"]`);
@@ -186,8 +200,24 @@ fs.mkdirSync(OUT, { recursive: true });
     await win.evaluate(async (f) => window.__jcut.actions.importFiles([f], true), path.join(TMP, 'logo.png'));
     await win.waitForFunction(() => window.__jcut.store.getState().project.media.some((m) => m.kind === 'image'));
     const imgClip = await win.evaluate(() => { const s = window.__jcut.store.getState(); const m = s.project.media.find((x) => x.kind === 'image'); const c = s.project.clips.find((x) => x.mediaId === m.id); s.set({ selectedId: c.id, time: c.start + 0.1 }); return c.id; });
+    const logs = [];
+    win.on('console', (m) => logs.push(m.type() + ': ' + m.text()));
+    win.on('worker', (w) => w.on('console', (m) => logs.push('[worker] ' + m.type() + ': ' + m.text())));
     await win.click('[data-action="remove-bg"]');
-    await win.waitForFunction((id) => { const s = window.__jcut.store.getState(); const c = s.project.clips.find((x) => x.id === id); const m = s.project.media.find((x) => x.id === c.mediaId); return c.removeBg && m.mattePath; }, imgClip, { timeout: 240000 });
+    // 성공(매트 생성) 또는 오류 토스트까지 대기
+    const res = await win.waitForFunction((id) => {
+      const s = window.__jcut.store.getState();
+      const c = s.project.clips.find((x) => x.id === id);
+      const m = s.project.media.find((x) => x.id === c.mediaId);
+      if (c.removeBg && m.mattePath) return 'ok';
+      if (s.toast && s.toast.kind === 'error') return 'error: ' + s.toast.text;
+      return false;
+    }, imgClip, { timeout: 240000, polling: 200 }).then((h) => h.jsonValue(), (e) => 'timeout: ' + e.message);
+    if (res !== 'ok') {
+      console.log('--- 콘솔 로그 ---\n' + logs.slice(-40).join('\n'));
+      const busy = await win.evaluate(() => JSON.stringify(window.__jcut.store.getState().busy));
+      throw new Error('AI 배경 제거 실패: ' + res + ' / busy=' + busy);
+    }
     console.log('AI 배경 제거(MODNet) 실행 확인 ✔');
     await win.screenshot({ path: path.join(OUT, '06-ai-matte.png') });
   } else console.log('AI 모델 서버에 연결할 수 없어 실제 MODNet 실행은 건너뜀');

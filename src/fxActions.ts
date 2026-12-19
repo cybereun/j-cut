@@ -198,8 +198,9 @@ export async function removeBackground(clipId: string) {
     if (!cancelled) {
       api().matteCancel(job.id);
       done();
-      const net = /fetch|network|Failed to|ENOTFOUND|ERR_/i.test(e.message);
-      st().notify(net ? 'AI 모델을 내려받지 못했습니다. 인터넷 연결을 확인해 주세요 (최초 1회 필요)' : `배경 제거 실패: ${e.message}`, 'error');
+      console.error('[배경 제거]', e);
+      const net = /fetch|network|ENOTFOUND|ERR_NAME|ERR_INTERNET|ERR_CONNECTION/i.test(e.message);
+      st().notify(net ? `AI 모델을 내려받지 못했습니다. 인터넷 연결을 확인해 주세요 (최초 1회 필요) — ${e.message}` : `배경 제거 실패: ${e.message}`, 'error');
     }
   }
 }
