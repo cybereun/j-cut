@@ -179,3 +179,30 @@ describe('export graph', () => {
     expect(plan.duration).toBeCloseTo(6);
   });
 });
+
+import { cleanCues, insertCues, planChunks } from '../src/core/subtitles';
+describe('subtitles', () => {
+  it('chunks audio at quiet points and skips silence', () => {
+    const SR = 16000;
+    const pcm = new Float32Array(SR * 70);
+    // 0~30초 말소리, 30~40초 무음, 40~70초 말소리 (25초 지점은 조용)
+    for (let i = 0; i < pcm.length; i++) {
+      const t = i / SR;
+      const loud = (t < 30 && Math.abs(t - 25) > 0.4) || t >= 40;
+      pcm[i] = loud ? 0.3 * Math.sin(i * 0.05) : 0;
+    }
+    const ch = planChunks(pcm, SR);
+    expect(ch.length).toBeGreaterThanOrEqual(3);
+    for (const [a, b] of ch) expect(b - a).toBeLessThanOrEqual(28.01);
+    expect(ch.some(([a, b]) => a >= 30 && b <= 40)).toBe(false); // 무음 덩어리 생략
+    expect(Math.abs(ch[0][1] - 25)).toBeLessThan(0.5);
+  });
+  it('cleans and inserts cues as subtitle clips', () => {
+    const cues = cleanCues([{ start: 0, end: 1, text: ' 안녕 ' }, { start: 1, end: 2, text: '안녕' }, { start: 2, end: 3, text: '...' }, { start: 3, end: 4, text: '반가워요' }]);
+    expect(cues.map((c) => c.text)).toEqual(['안녕', '반가워요']);
+    const p = insertCues(createProject(), cues, true);
+    const subs = p.clips.filter((c) => c.subtitle);
+    expect(subs.length).toBe(2);
+    expect(subs[0].duration).toBeCloseTo(2);
+  });
+});

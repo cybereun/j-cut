@@ -35,6 +35,7 @@ export interface ExportFile {
   name: string;
   content?: string;
   base64?: string;
+  bytes?: Uint8Array;
 }
 
 export interface ExportPlan {
