@@ -1,0 +1,181 @@
+import { describe, expect, it } from 'vitest';
+import {
+  addMediaClip, applySilenceRemoval, createProject, deleteClip, findFreeStart, moveClip, projectDuration,
+  setClipSpeed, splitClip, trimClip, clipEnd, detachAudio,
+} from '../src/core/timeline';
+import { detectSilences, suggestThreshold } from '../src/core/silence';
+import { parseSrt, toSrt, splitLongCues, formatSrtTime } from '../src/core/srt';
+import { colorMatrix, ffmpegFilters, svgFilterPrimitives } from '../src/core/effects';
+import { DEFAULT_FILTERS, MediaItem } from '../src/core/types';
+import { buildExportPlan } from '../src/core/exportGraph';
+import { textFrameTimes } from '../src/core/textRender';
+import { makeTextClip } from '../src/core/timeline';
+
+const media = (id: string, duration = 10, kind: MediaItem['kind'] = 'video'): MediaItem => ({
+  id, path: `/m/${id}.mp4`, name: id, kind, duration, width: 1920, height: 1080, fps: 30,
+  hasVideo: kind !== 'audio', hasAudio: kind !== 'image',
+});
+
+function base() {
+  let p = createProject();
+  const m = media('a', 10);
+  p = { ...p, media: [m] };
+  const r = addMediaClip(p, m);
+  return { p: r.project, clip: r.clip!, m };
+}
+
+describe('timeline', () => {
+  it('appends clips back to back on main track', () => {
+    let { p, m } = base();
+    p = addMediaClip(p, m).project;
+    expect(p.clips.length).toBe(2);
+    expect(p.clips[1].start).toBeCloseTo(10);
+    expect(projectDuration(p)).toBeCloseTo(20);
+  });
+  it('splits a clip keeping source continuity', () => {
+    const { p, clip } = base();
+    const q = splitClip(p, clip.id, 4);
+    expect(q.clips.length).toBe(2);
+    const [a, b] = q.clips;
+    expect(a.duration).toBeCloseTo(4);
+    expect(b.start).toBeCloseTo(4);
+    expect(b.in).toBeCloseTo(4);
+    expect(b.duration).toBeCloseTo(6);
+  });
+  it('ripple deletes', () => {
+    let { p, clip } = base();
+    p = splitClip(p, clip.id, 4);
+    const q = deleteClip(p, p.clips[0].id, true);
+    expect(q.clips.length).toBe(1);
+    expect(q.clips[0].start).toBeCloseTo(0);
+    expect(q.clips[0].in).toBeCloseTo(4);
+  });
+  it('trims within media bounds and neighbours', () => {
+    let { p, clip, m } = base();
+    p = addMediaClip(p, m).project;
+    let q = trimClip(p, clip.id, 'right', 30);
+    expect(clipEnd(q.clips[0])).toBeCloseTo(10); // 다음 클립/원본 길이에 막힘
+    q = trimClip(p, clip.id, 'left', 2);
+    expect(q.clips[0].start).toBeCloseTo(2);
+    expect(q.clips[0].in).toBeCloseTo(2);
+    q = trimClip(q, clip.id, 'left', -5);
+    expect(q.clips[0].start).toBeCloseTo(0);
+    expect(q.clips[0].in).toBeCloseTo(0);
+  });
+  it('prevents overlap when moving', () => {
+    let { p, clip, m } = base();
+    p = addMediaClip(p, m).project;
+    const second = p.clips[1];
+    const q = moveClip(p, second.id, 3);
+    const moved = q.clips.find((c) => c.id === second.id)!;
+    expect(moved.start).toBeCloseTo(10);
+    expect(findFreeStart(p, clip.trackId, 25, 2)).toBeCloseTo(25);
+  });
+  it('speed changes duration', () => {
+    const { p, clip } = base();
+    const q = setClipSpeed(p, clip.id, 2);
+    expect(q.clips[0].duration).toBeCloseTo(5);
+  });
+  it('detaches audio to an audio track', () => {
+    const { p, clip } = base();
+    const q = detachAudio(p, clip.id);
+    expect(q.clips.length).toBe(2);
+    expect(q.clips[0].volume).toBe(0);
+    expect(q.tracks.find((t) => t.id === q.clips[1].trackId)!.kind).toBe('audio');
+  });
+  it('removes silences and ripples following clips and overlapping text', () => {
+    let { p, clip, m } = base();
+    p = addMediaClip(p, m).project; // 10..20
+    const sub = makeTextClip(p.tracks[1].id, 5, 1, 'hello', true, p);
+    p = { ...p, clips: [...p.clips, sub] };
+    const q = applySilenceRemoval(p, clip.id, [[2, 4], [8, 10]]);
+    const main = q.clips.filter((c) => c.trackId === clip.trackId).sort((a, b) => a.start - b.start);
+    expect(main.length).toBe(3);
+    expect(main[0]).toMatchObject({ start: 0, in: 0 });
+    expect(main[0].duration).toBeCloseTo(2);
+    expect(main[1].start).toBeCloseTo(2);
+    expect(main[1].in).toBeCloseTo(4);
+    expect(main[1].duration).toBeCloseTo(4);
+    expect(main[2].start).toBeCloseTo(6); // 4초 제거
+    const t = q.clips.find((c) => c.id === sub.id)!;
+    expect(t.start).toBeCloseTo(3);
+  });
+});
+
+describe('silence', () => {
+  const lv = (pattern: Array<[number, number]>) => {
+    const out: number[] = [];
+    for (const [sec, db] of pattern) for (let i = 0; i < Math.round(sec * 100); i++) out.push(db);
+    return out;
+  };
+  it('detects silences with padding', () => {
+    const levels = lv([[1, -20], [1, -60], [1, -20], [0.2, -60], [1, -20]]);
+    const s = detectSilences(levels, { thresholdDb: -40, minSilence: 0.5, padding: 0.1, minSound: 0.05 });
+    expect(s.length).toBe(1);
+    expect(s[0][0]).toBeCloseTo(1.1);
+    expect(s[0][1]).toBeCloseTo(1.9);
+  });
+  it('treats short blips as silence and keeps edges', () => {
+    const levels = lv([[1, -60], [0.03, -10], [1, -60], [1, -20]]);
+    const s = detectSilences(levels, { thresholdDb: -40, minSilence: 0.5, padding: 0.1, minSound: 0.1 });
+    expect(s.length).toBe(1);
+    expect(s[0][0]).toBe(0);
+    expect(s[0][1]).toBeCloseTo(1.93);
+  });
+  it('suggests a threshold between noise and speech', () => {
+    const t = suggestThreshold(lv([[5, -55], [5, -18]]));
+    expect(t).toBeGreaterThan(-55);
+    expect(t).toBeLessThan(-18);
+  });
+});
+
+describe('srt', () => {
+  it('round trips', () => {
+    const src = '1\n00:00:01,000 --> 00:00:02,500\n안녕하세요\n\n2\n00:00:03,000 --> 00:00:04,000\n<i>두 번째</i>\n';
+    const cues = parseSrt(src);
+    expect(cues).toEqual([{ start: 1, end: 2.5, text: '안녕하세요' }, { start: 3, end: 4, text: '두 번째' }]);
+    expect(parseSrt(toSrt(cues))).toEqual(cues);
+    expect(formatSrtTime(3725.5)).toBe('01:02:05,500');
+  });
+  it('splits long cues', () => {
+    const out = splitLongCues([{ start: 0, end: 4, text: '가나다라마바사아자차카타파하 가나다라마바사아자차카타파하' }], 15);
+    expect(out.length).toBe(2);
+    expect(out[1].end).toBe(4);
+  });
+});
+
+describe('effects', () => {
+  it('identity filters produce nothing', () => {
+    expect(ffmpegFilters(DEFAULT_FILTERS)).toBe('');
+    expect(svgFilterPrimitives(DEFAULT_FILTERS)).toBe('');
+  });
+  it('grayscale matrix rows equal luma weights', () => {
+    const m = colorMatrix({ ...DEFAULT_FILTERS, grayscale: 1 });
+    expect(m[0]).toBeCloseTo(0.2126);
+    expect(m[3]).toBeCloseTo(0.2126);
+    expect(ffmpegFilters({ ...DEFAULT_FILTERS, grayscale: 1, brightness: 1.2 })).toContain('lutrgb');
+  });
+});
+
+describe('text frames', () => {
+  it('bakes animation frames and a single hold frame', () => {
+    const c = makeTextClip('t', 0, 3, '타이틀');
+    const f = textFrameTimes(c, 20);
+    const sum = f.reduce((s, x) => s + x.dur, 0);
+    expect(sum).toBeCloseTo(3);
+    expect(f.length).toBe(6 + 1 + 6);
+  });
+});
+
+describe('export graph', () => {
+  it('reuses one decoder for many silence cuts', () => {
+    let { p, clip } = base();
+    p = applySilenceRemoval(p, clip.id, [[1, 2], [3, 4], [5, 6], [7, 8]]);
+    const plan = buildExportPlan(p, { width: 1280, height: 720, fps: 30, quality: 'medium', encoder: 'libx264', format: 'mp4', output: 'o.mp4' });
+    expect(plan.args.filter((a) => a === '-i').length).toBe(1);
+    const g = plan.files[0].content!;
+    expect(g).toContain('split=5');
+    expect(g).toContain('asplit=5');
+    expect(plan.duration).toBeCloseTo(6);
+  });
+});
