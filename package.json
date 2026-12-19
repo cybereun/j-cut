@@ -13,8 +13,8 @@
     "start": "electron .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "dist:win": "vite build && electron-builder --win nsis --x64",
-    "dist": "vite build && electron-builder",
+    "dist:win": "vite build && electron-builder --win nsis --x64 --publish never",
+    "dist": "vite build && electron-builder --publish never",
     "e2e": "node tests/e2e/app.e2e.cjs"
   },
   "dependencies": {
@@ -63,7 +63,8 @@
       ],
       "icon": "build/icon.png",
       "files": [
-        "!node_modules/ffprobe-static/bin/linux/**"
+        "!node_modules/ffprobe-static/bin/linux/**",
+        "!node_modules/ffprobe-static/bin/win32/ia32/**"
       ]
     },
     "nsis": {
