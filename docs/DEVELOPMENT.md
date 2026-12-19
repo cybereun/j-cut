@@ -124,7 +124,9 @@
 | FFmpeg 실제 렌더 (무음 컷 후 출력에 무음 없음, 텍스트 레이어 시간 정확, 길이 오차 < 0.15s) | ✅ `tests/render.test.ts` |
 | Electron 앱 E2E (Linux + Xvfb) | ✅ `npm run e2e` |
 | 패키징된 앱에서 ffmpeg/ffprobe 실행 (asar.unpacked) | ✅ Linux 패키지로 확인 |
-| Windows 설치파일 실제 빌드·실행 | ⏳ GitHub Actions `build-windows.yml` 에서 수행 (개발 환경은 Linux) |
+| Windows 에서 단위·FFmpeg 렌더 테스트 | ✅ GitHub Actions windows-latest |
+| Windows 설치파일(NSIS) 빌드 | ✅ GitHub Actions 아티팩트 `J-Cut-Windows` (약 160MB) |
+| 설치된 앱을 Windows 화면에서 직접 실행 | ⏳ 사용자 확인 필요 (코드 서명 없음 → SmartScreen 경고 시 '추가 정보 → 실행') |
 | AI 자동 자막 — 오디오 추출 → 워커 → 모델 로드 호출 | ✅ (개발 환경 네트워크 제한으로 모델 다운로드 단계부터는 미검증) |
 | 하드웨어 인코더(NVENC/QSV/AMF) | ⏳ GPU 가 있는 Windows 에서 확인 필요 (실패 시 CPU 자동 재시도 구현) |
 
